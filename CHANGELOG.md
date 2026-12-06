@@ -7,6 +7,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-05
+
+The stable 3.1.0 release. Same code as 3.1.0-preview1, promoted after the
+preview ran in a profile and on the PS_Completers conformance run from
+2026-11-25 without a defect or an issue report. The 3.1.0-preview1 section
+below is the full record: the authoring second pass and the six defect
+fixes folded into it, with the behaviour changes they bring.
+
 ## [3.1.0-preview1] - 2026-11-25
 
 The authoring second pass, additive on the 3.x line, with six defect fixes
@@ -1295,7 +1303,8 @@ Version 1.1.0 (commit
 [`05ebec3`](https://github.com/tstager/CompleterActions/commit/05ebec3)) is the
 baseline for this file; earlier history is not documented.
 
-[Unreleased]: https://github.com/tstager/CompleterActions/compare/v3.1.0-preview1...HEAD
+[Unreleased]: https://github.com/tstager/CompleterActions/compare/v3.1.0...HEAD
+[3.1.0]: https://github.com/tstager/CompleterActions/compare/v3.0.1...v3.1.0
 [3.1.0-preview1]: https://github.com/tstager/CompleterActions/compare/v3.0.1...v3.1.0-preview1
 [3.0.1]: https://github.com/tstager/CompleterActions/compare/v3.0.0...v3.0.1
 [3.0.1-preview2]: https://github.com/tstager/CompleterActions/compare/v3.0.1-preview1...v3.0.1-preview2
