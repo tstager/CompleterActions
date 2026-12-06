@@ -3,7 +3,7 @@
 Drafted: 2026-10-12
 Baseline: 3.0.1, release commit `820d224`, tag v3.0.1 (drafted against 3.0.0, `abac592`)
 Live page: https://claude.ai/artifact/RbFmmJC6uMjo19eZqVTtzy
-Status (2026-12-05): milestone 1 is complete. Stable 3.1.0 was cut from the v3.1.0-preview1 code on 2026-12-05 (release commit `4079460`, tag v3.1.0) after the preview had soaked in the owner's profile and on the PS_Completers CI from 2026-11-25 without a defect. The owner started the milestone on 2026-11-25, with its trigger waived once; its spec and plan are `docs/roadmap-4.0/milestone-1-spec.md` and `milestone-1-plan.md`. Decisions 2 and 3 are locked; decisions 1, 4, 5, and 6 are still proposed. Milestone 2 starts on its trigger; milestone 3 is gated on a shipped engine with the completer cmdlets and has no date.
+Status (2026-12-05): milestone 1 is complete. Stable 3.1.0 was cut from the v3.1.0-preview1 code on 2026-12-05 (release commit `4079460`, tag v3.1.0) after the preview had soaked in the owner's profile and on the PS_Completers CI from 2026-11-25 without a defect. The owner started the milestone on 2026-11-25, with its trigger waived once; its spec and plan are `docs/roadmap-4.0/milestone-1-spec.md` and `milestone-1-plan.md`. All six decisions are locked: 2 and 3 on 2026-11-25, and 1, 4, 5, and 6 on 2026-12-05. Milestone 2 starts on its trigger; milestone 3 is gated on a shipped engine with the completer cmdlets and has no date.
 
 | Milestone | Version | Status |
 | --- | --- | --- |
@@ -106,11 +106,11 @@ Find-PSResource CompleterActions -Repository PSGallery -Prerelease   # 4.0.0-rc1
 
 ## Decisions
 
-Decisions 2 and 3 were locked by the owner on 2026-11-25. Decisions 1, 4, 5, and 6 are proposed. Each is written the way the 2.0 and 3.0 decisions were, so accepting one is one sentence from the owner and reopening one later needs a reason worth a changelog entry.
+All six decisions are locked by the owner: 2 and 3 on 2026-11-25, and 1, 4, 5, and 6 on 2026-12-05. Each is written the way the 2.0 and 3.0 decisions were, so reopening one needs a reason worth a changelog entry.
 
-1. **4.0 waits for its trigger and has no date.** The major exists to remove reflection. Cutting it before a stable engine has the cmdlets would mean shipping a floor nobody can run, and cutting it before 7.4 leaves support would drop a supported LTS. Affects: milestone 3 and every release between now and then.
+1. **4.0 waits for its trigger and has no date.** Locked 2026-12-05. The major exists to remove reflection. Cutting it before a stable engine has the cmdlets would mean shipping a floor nobody can run, and cutting it before 7.4 leaves support would drop a supported LTS. Affects: milestone 3 and every release between now and then.
 2. **Additive work ships on 3.x minors, preview before stable.** Locked 2026-11-25. Carries 3.0 decision 7. Milestones 1 and 2 go to PSGallery as preview1 first and soak in the owner's profile and the PS_Completers CI. Affects: milestones 1 and 2, release recipe and changelog headings.
 3. **Milestones 1 and 2 start on a trigger, not a date.** Locked 2026-11-25, with milestone 1's trigger waived once the same day. Each item was deferred with "revisit with real use". A roadmap item without a user is a cost without a benefit; each milestone names what has to happen for it to start. Affects: milestones 1 and 2.
-4. **The verified import stays the default.** 3.0 decisions 1 and 8 put the hash in the set file and the grammar at import. Any cheaper import is a per-call opt-in that changes nothing for a profile that does not ask for it. Affects: milestone 2, Import-CompleterSet.
-5. **Generator-produced completers register in the trusted tier.** The strict grammar exists for hand-written scripts in a set. A script a tool emits for itself is the tool's contract, and holding it to the grammar would reject most of them for no gain. Affects: milestone 2, Register-Completer.
-6. **4.0.0 ships as a release candidate before it ships as stable.** Carried from 3.0 decision 6 and 2.0 decision 6 without change. Affects: milestone 3, release order.
+4. **The verified import stays the default.** Locked 2026-12-05. 3.0 decisions 1 and 8 put the hash in the set file and the grammar at import. Any cheaper import is a per-call opt-in that changes nothing for a profile that does not ask for it. Affects: milestone 2, Import-CompleterSet.
+5. **Generator-produced completers register in the trusted tier.** Locked 2026-12-05. The strict grammar exists for hand-written scripts in a set. A script a tool emits for itself is the tool's contract, and holding it to the grammar would reject most of them for no gain. Affects: milestone 2, Register-Completer.
+6. **4.0.0 ships as a release candidate before it ships as stable.** Locked 2026-12-05. Carried from 3.0 decision 6 and 2.0 decision 6 without change. Affects: milestone 3, release order.
