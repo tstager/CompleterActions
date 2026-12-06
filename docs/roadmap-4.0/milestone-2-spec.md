@@ -4,7 +4,7 @@ Drafted: 2026-12-05, revised the same day after an independent review and the pl
 Base: main at `66a71e0` (3.1.0 stable, release commit `4079460`, tag v3.1.0; the only change since the tag is `docs/roadmap-4.0.md`)
 Roadmap: `docs/roadmap-4.0.md`, milestone 2, and decisions 2, 3, and 5, all locked. Milestone 3 and the parked `Import-CompleterSet -SkipHashCheck` are out of scope.
 Kind: behaviour spec. It states what the module does after 3.2.0 and how a reader can tell. It does not prescribe helpers, file splits, or commit order; the plan (`docs/roadmap-4.0/milestone-2-plan.md`) does.
-Status: draft for owner review. Sections 1 to 12 are written to the recommended answer of every question in section 13.
+Status: accepted 2026-12-06. The owner answered every question of section 13 on that day, each as recommended, and sections 1 to 12 are written to those answers. The owner also chose to have the roadmap edits of section 10 made in the same commit as this spec.
 
 Owner decisions this spec carries:
 
@@ -422,7 +422,7 @@ Per decision 2: the branch keeps `ModuleVersion = '3.1.0'` until the preview rel
 
 ## 10. Proposed roadmap edits
 
-The owner's edits to `docs/roadmap-4.0.md`; this spec only proposes them (question 23).
+The owner's edits to `docs/roadmap-4.0.md`. The owner accepted them on 2026-12-06 (question 23), and they are made in the commit that accepts this spec.
 
 1. **Status line, milestone table, and the milestone 2 trigger paragraph:** milestone 2 started on 2026-12-05, its trigger waived by the owner starting it.
 2. **The `Measure-Completer` item:** it calls the completer directly because the engine swallows a completer's exception, cannot attribute a match to one target or time one, and cannot separate a lazy load from the call; it adds a `-CommandName`-only target set, which the exit criterion needs; measuring a Pending target loads it and its siblings.
@@ -528,9 +528,9 @@ Run rules as in milestone 1 (`milestone-1-spec.md` section 13): each check in it
 - **The known limits of section 3.10:** they are statements of what is not protected; a check would assert that a hole exists.
 - **Constrained language mode** (section 3.10): not run.
 
-## 13. Questions for the owner
+## 13. Questions for the owner, answered 2026-12-06
 
-The body is written to each recommendation.
+The owner answered every question as recommended on 2026-12-06. The body is written to those answers; the alternatives are kept as the record of what was not chosen.
 
 1. **The `Generator` property.** The roadmap says the generator command is recorded on the record, so a property is needed; what is open is its name and position.
    - Recommendation: a string `Generator` appended last on `CompleterRegistration`. The pinned property list changes (section 9); the default view is unchanged, so it shows with `Select-Object *` or `Format-List`; the roadmap's milestone 3 sentence on property order changes (section 10, edit 7).

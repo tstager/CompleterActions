@@ -2,11 +2,11 @@
 
 Drafted: 2026-12-05, synced on 2026-12-06 to the spec as revised after its independent review
 Base: main at `66a71e0` (3.1.0 stable, release commit `4079460`, tag v3.1.0)
-Spec: `docs/roadmap-4.0/milestone-2-spec.md` (draft for owner review). Section numbers below (s2.3) point into it; check numbers (check 18) are its section 12.
+Spec: `docs/roadmap-4.0/milestone-2-spec.md` (accepted 2026-12-06). Section numbers below (s2.3) point into it; check numbers (check 18) are its section 12.
 Roadmap: `docs/roadmap-4.0.md`, milestone 2, decisions 2, 3, and 5 (locked). Ships first as `v3.2.0-preview1`, then as `v3.2.0` from the same code once the preview has soaked (s9).
 Docs base: the commit on main that carries this plan, the accepted spec, and the owner's roadmap edits (s10, question 23). It reaches main through a docs-only pull request, which starts no CI. The feature branch is cut from it, and the documents gate compares with it.
 
-The plan implements s1 to s12 as the spec is written, which is to the recommended answer of every one of the 23 questions of s13. None is answered yet; "Owner decisions" lists each with the package it binds, so a different answer shows which package changes.
+The plan implements s1 to s12 as the spec is written, which is to the recommended answer of every one of the 23 questions of s13. The owner answered all 23 as recommended on 2026-12-06; "Owner decisions" lists each with the package it binds.
 
 The spec says what the module does. This plan says how the work is split, in what order, which files each package touches, and how each package is accepted. Where the spec leaves an internal choice open, the plan picks one under "Internal design choices".
 
@@ -252,7 +252,7 @@ No two packages that run at the same time edit the same source or test file. The
 | s10 roadmap edits | owner, docs base | |
 | s11 what stays | none (constraint on every package) | existing suite, WP8 |
 | s12 acceptance criteria and rules not checked | checklist above | |
-| s13 questions | open | "Owner decisions" |
+| s13 questions | answered 2026-12-06 | "Owner decisions" |
 
 Every one of the 32 checks and the five unchecked rules has a row, and no spec section is without a package.
 
@@ -303,33 +303,33 @@ The branch keeps `ModuleVersion = '3.1.0'` until the preview release commit. Rel
 
 ## Owner decisions
 
-None of the s13 questions is answered yet. The spec body and this plan follow each recommendation.
+The owner answered every s13 question as recommended on 2026-12-06. The branch name and who implements are still open.
 
-| Item | Recommended answer | Package it binds | Status |
+| Item | Answer | Package it binds | Status |
 | --- | --- | --- | --- |
-| Q1 the `Generator` property | a string `Generator`, appended last | WP1 (type), WP5 (values) | open |
-| Q2 the `Command` set of `Measure-Completer` | add it, as the default | WP2 | open |
-| Q3 error preference in the measured call | always `Continue` | WP2 (choice 4) | open |
-| Q4 the trusted recorder | shared with `Import-CompleterScript -Trusted` | WP3 | open |
-| Q5 `-CommandName` with `-FromGenerator` | mandatory, names native targets | WP5 | open |
-| Q6 `Reset-Completer` on a generator record | refuse with a runnable `-Force` line | WP5 | open |
-| Q7 `Export-CompleterSet` | warn and leave out; a named failure when piped | WP5 | open |
-| Q8 all or none | `-FromGenerator` only | WP5 | open |
-| Q9 PSReadLine and session commands | neutralise with a warning | WP3 (capture), WP5 (warnings) | open |
-| Q10 the static refusals of s3.3 | keep all three | WP4 | open |
-| Q11 admitting `Invoke-Expression` | admit it | WP4 | open |
-| Q12 a non-terminating error during capture | fail the call | WP3 | open |
-| Q13 the same generator again | no-op on the same `Generator` and text | WP5 (choice 10) | open |
-| Q14 environment after a failed capture | restore it | WP3 | open |
-| Q15 `.cmd` shims on Windows | refused in 3.2.0 | WP4 (and WP5 help) | open |
-| Q16 the generator's deadline | the probe's 5 seconds, no parameter | WP4 | open |
-| Q17 matches on the measurement | `ResultCount` only | WP1, WP2 | open |
-| Q18 repetition | one call per target | WP2 | open |
-| Q19 a timeout for a measured completer | none | WP2 | open |
-| Q20 `ShouldProcess` on `Measure-Completer` | none | WP2 | open |
-| Q21 a Stale or Failed target replaced at runtime | call the live entry, report Conflicted | WP2 | open |
-| Q22 a target with no registration | non-terminating `CompleterMeasureFailed` | WP2 | open |
-| Q23 the roadmap edits | in the docs base commit | none (owner's edits) | open |
+| Q1 the `Generator` property | a string `Generator`, appended last | WP1 (type), WP5 (values) | decided 2026-12-06 |
+| Q2 the `Command` set of `Measure-Completer` | add it, as the default | WP2 | decided 2026-12-06 |
+| Q3 error preference in the measured call | always `Continue` | WP2 (choice 4) | decided 2026-12-06 |
+| Q4 the trusted recorder | shared with `Import-CompleterScript -Trusted` | WP3 | decided 2026-12-06 |
+| Q5 `-CommandName` with `-FromGenerator` | mandatory, names native targets | WP5 | decided 2026-12-06 |
+| Q6 `Reset-Completer` on a generator record | refuse with a runnable `-Force` line | WP5 | decided 2026-12-06 |
+| Q7 `Export-CompleterSet` | warn and leave out; a named failure when piped | WP5 | decided 2026-12-06 |
+| Q8 all or none | `-FromGenerator` only | WP5 | decided 2026-12-06 |
+| Q9 PSReadLine and session commands | neutralise with a warning | WP3 (capture), WP5 (warnings) | decided 2026-12-06 |
+| Q10 the static refusals of s3.3 | keep all three | WP4 | decided 2026-12-06 |
+| Q11 admitting `Invoke-Expression` | admit it | WP4 | decided 2026-12-06 |
+| Q12 a non-terminating error during capture | fail the call | WP3 | decided 2026-12-06 |
+| Q13 the same generator again | no-op on the same `Generator` and text | WP5 (choice 10) | decided 2026-12-06 |
+| Q14 environment after a failed capture | restore it | WP3 | decided 2026-12-06 |
+| Q15 `.cmd` shims on Windows | refused in 3.2.0 | WP4 (and WP5 help) | decided 2026-12-06 |
+| Q16 the generator's deadline | the probe's 5 seconds, no parameter | WP4 | decided 2026-12-06 |
+| Q17 matches on the measurement | `ResultCount` only | WP1, WP2 | decided 2026-12-06 |
+| Q18 repetition | one call per target | WP2 | decided 2026-12-06 |
+| Q19 a timeout for a measured completer | none | WP2 | decided 2026-12-06 |
+| Q20 `ShouldProcess` on `Measure-Completer` | none | WP2 | decided 2026-12-06 |
+| Q21 a Stale or Failed target replaced at runtime | call the live entry, report Conflicted | WP2 | decided 2026-12-06 |
+| Q22 a target with no registration | non-terminating `CompleterMeasureFailed` | WP2 | decided 2026-12-06 |
+| Q23 the roadmap edits | in the docs base commit | none (owner's edits) | decided 2026-12-06 |
 | The implementation branch | `feat/3.2.0-diagnostics-and-generators`, proposed | all | open |
 | Who implements | the owner's call; the owner's stated preference for fix work is Opus implementers in parallel worktrees, adversarial review capped at two rounds, and a final review | all | open |
 | Commit trailer | exactly `Co-Authored-By: <model name> <noreply@anthropic.com>` for the model that wrote the commit, no session line | all | settled |
