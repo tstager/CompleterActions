@@ -20,6 +20,7 @@ public sealed class CompleterRegistration
     private string scriptPath = string.Empty;
     private string loadError = string.Empty;
     private string scriptText = string.Empty;
+    private string generator = string.Empty;
 
     /// <summary>
     /// The module's normalized key for the registration: the <see cref="RuntimeKey"/> folded to
@@ -93,4 +94,11 @@ public sealed class CompleterRegistration
     /// <summary>The text of the completer script block.</summary>
     [AllowNull]
     public string ScriptText { get => scriptText; set => scriptText = value ?? string.Empty; }
+
+    /// <summary>
+    /// The <c>-FromGenerator</c> string the registration was made from, as given; empty on a
+    /// registration that did not come from a generator.
+    /// </summary>
+    [AllowNull]
+    public string Generator { get => generator; set => generator = value ?? string.Empty; }
 }

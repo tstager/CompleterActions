@@ -16,7 +16,7 @@ Describe 'Completer public types' {
             Properties = @(
                 'Key', 'RegistrationKey', 'RuntimeKey', 'CommandName', 'ParameterName', 'IsNative', 'CompleterType',
                 'TargetType', 'Source', 'State', 'IsManaged', 'IsRuntimeRegistered', 'ScriptPath', 'Trusted', 'LoadError',
-                'ImportModule', 'ScriptBlock', 'ScriptText'
+                'ImportModule', 'ScriptBlock', 'ScriptText', 'Generator'
             )
         }
         @{
@@ -37,6 +37,13 @@ Describe 'Completer public types' {
                 'CursorPosition', 'CompletionText', 'ListItemText', 'ResultType', 'ToolTip', 'FromTarget'
             )
         }
+        @{
+            TypeName   = 'CompleterActions.CompleterMeasurement'
+            Properties = @(
+                'Key', 'RuntimeKey', 'CommandName', 'ParameterName', 'IsNative', 'CompleterType', 'State', 'InputText',
+                'CursorPosition', 'WordToComplete', 'LoadMilliseconds', 'ElapsedMilliseconds', 'ResultCount', 'ErrorCount', 'Error'
+            )
+        }
     ) {
         $instance = ([type] $TypeName)::new()
 
@@ -49,6 +56,7 @@ Describe 'Completer public types' {
         @{ TypeName = 'CompleterActions.ImportedCompleterRegistration' }
         @{ TypeName = 'CompleterActions.CompleterScriptFinding' }
         @{ TypeName = 'CompleterActions.CompletionMatch' }
+        @{ TypeName = 'CompleterActions.CompleterMeasurement' }
     ) {
         $type = [type] $TypeName
         $stringProperties = @($type.GetProperties() | Where-Object PropertyType -EQ ([string]) | ForEach-Object Name)
@@ -75,6 +83,76 @@ Describe 'Completer public types' {
         }
     }
 
+    It 'types the CompleterMeasurement properties and defaults the two times and the result count to null' {
+        $type = [CompleterActions.CompleterMeasurement]
+        $expectedTypes = @{
+            Key                 = [string]
+            RuntimeKey          = [string]
+            CommandName         = [string]
+            ParameterName       = [string]
+            IsNative            = [bool]
+            CompleterType       = [CompleterActions.CompleterType]
+            State               = [CompleterActions.CompleterState]
+            InputText           = [string]
+            CursorPosition      = [int]
+            WordToComplete      = [string]
+            LoadMilliseconds    = [Nullable[double]]
+            ElapsedMilliseconds = [Nullable[double]]
+            ResultCount         = [Nullable[int]]
+            ErrorCount          = [int]
+            Error               = [string]
+        }
+        $instance = $type::new()
+
+        $type.IsSealed | Should -BeTrue
+        @($type.GetProperties()).Count | Should -Be $expectedTypes.Count
+
+        foreach ($propertyName in $expectedTypes.Keys)
+        {
+            $type.GetProperty($propertyName).PropertyType | Should -Be $expectedTypes[$propertyName] -Because "CompleterMeasurement.$propertyName has the record's type"
+        }
+
+        $instance.LoadMilliseconds | Should -BeNull
+        $instance.ElapsedMilliseconds | Should -BeNull
+        $instance.ResultCount | Should -BeNull
+        $instance.ErrorCount | Should -Be 0
+        $instance.CursorPosition | Should -Be 0
+    }
+
+    It "renders measurements through the format file's table view, with times to two decimals and blank cells for null" {
+        $measurements = @(
+            [CompleterActions.CompleterMeasurement] @{
+                CommandName         = 'Test-MeasuredTool'
+                IsNative            = $true
+                State               = 'Active'
+                ElapsedMilliseconds = 12.3456
+                ResultCount         = 3
+            }
+            [CompleterActions.CompleterMeasurement] @{
+                CommandName      = 'Test-MeasuredTool'
+                ParameterName    = 'Name'
+                CompleterType    = 'Parameter'
+                State            = 'Pending'
+                LoadMilliseconds = 120.5
+                Error            = 'boom'
+            }
+        )
+
+        $lines = @(($measurements | Out-String -Width 4096) -split '\r?\n' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        $cellUnder = {
+            param($Row, $Label)
+
+            $Row.PadRight($lines[0].Length).Substring($lines[0].IndexOf($Label), $Label.Length).Trim()
+        }
+
+        $lines | Should -HaveCount 4
+        $lines[0] | Should -Match '^\s*Command\s+Parameter\s+State\s+Load \(ms\)\s+Elapsed \(ms\)\s+Results\s+Error\s*$'
+        $lines[2] | Should -Match '^Test-MeasuredTool\s+Active\s+12\.35\s+3\s*$'
+        $lines[3] | Should -Match '^Test-MeasuredTool\s+Name\s+Pending\s+120\.50\s+boom\s*$'
+        @(foreach ($label in 'Load (ms)', 'Elapsed (ms)', 'Results') { & $cellUnder $lines[2] $label }) | Should -Be @('', '12.35', '3')
+        @(foreach ($label in 'Load (ms)', 'Elapsed (ms)', 'Results') { & $cellUnder $lines[3] $label }) | Should -Be @('120.50', '', '')
+    }
+
     It 'defines the CompleterState and CompleterType enums with the roadmap values and integer order' {
         [enum]::GetNames([CompleterActions.CompleterState]) | Should -Be @('Active', 'Stale', 'Conflicted', 'Pending', 'Failed', 'Discovered')
         [enum]::GetValues([CompleterActions.CompleterState]) | ForEach-Object { [int] $_ } | Should -Be @(0, 1, 2, 3, 4, 5)
@@ -96,6 +174,13 @@ Describe 'Completer public types' {
 
             $record | Should -HaveCount 1
             $record -is [CompleterActions.CompleterRegistration] | Should -BeTrue
+        }
+
+        It 'leaves Generator empty on a record registered from a script block' {
+            $record = Get-Completer -CommandName 'Test-PublicTypeTool' -ParameterName 'Name'
+
+            $record | Should -HaveCount 1
+            $record.Generator | Should -BeExactly ''
         }
 
         It 'binds -State from a string, compares to a string and to an integer, and serializes as an integer unless -EnumsAsStrings' {
@@ -126,6 +211,44 @@ Describe 'Completer public types' {
             $registrationOutput | Should -Match 'Test-PublicTypeTool'
             $findingOutput | Should -Match ('(?m)^\s*Path: ' + [regex]::Escape($findingPath) + '\s*$')
             $findingOutput | Should -Match '(?m)^Construct\s*: CommandAst\s*$'
+        }
+    }
+
+    Context 'with a generator record stored in the module' {
+        BeforeEach {
+            $script:GeneratorText = "& 'C:\Program Files\gen tool\gen.exe' completion -s 'power shell'"
+
+            InModuleScope CompleterActions -Parameters @{ Generator = $script:GeneratorText } {
+                param($Generator)
+
+                $target = Resolve-CompleterTarget -CommandName 'test-generatortypetool' -Native
+                $record = New-CompleterRegistrationRecord -Target $target -ScriptBlock { 'generated' } -Trusted -Generator $Generator
+                $null = Add-RuntimeCompleterRegistration -Target $target -ScriptBlock $record.ScriptBlock
+                $null = Add-ManagedCompleterRegistration -Registration $record
+            }
+        }
+
+        AfterEach {
+            $null = Unregister-Completer -CommandName 'test-generatortypetool' -Native -AllowUnmanaged -Confirm:$false
+        }
+
+        It 'keeps Generator on the record Get-Completer emits and on the Stale record it rebuilds after the entry is replaced outside the module' {
+            $active = Get-Completer -CommandName 'test-generatortypetool' -Native
+
+            $active | Should -HaveCount 1
+            $active.State | Should -Be 'Active'
+            $active.Generator | Should -BeExactly $script:GeneratorText
+
+            Register-ArgumentCompleter -Native -CommandName 'test-generatortypetool' -ScriptBlock { 'external' }
+
+            $stale = Get-Completer -CommandName 'test-generatortypetool' -Native -State Stale
+
+            $stale | Should -HaveCount 1
+            $stale.Source | Should -Be 'Managed'
+            $stale.Trusted | Should -BeTrue
+            $stale.ScriptText | Should -Match 'generated'
+            $stale.Generator | Should -BeExactly $script:GeneratorText
+            (Get-Completer -CommandName 'test-generatortypetool' -Native -State Conflicted).Generator | Should -BeExactly ''
         }
     }
 

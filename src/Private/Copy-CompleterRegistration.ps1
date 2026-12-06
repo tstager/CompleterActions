@@ -55,6 +55,7 @@ function Copy-CompleterRegistration
             $copy.ImportModule = $record.ImportModule
             $copy.ScriptBlock = $record.ScriptBlock
             $copy.ScriptText = $record.ScriptText
+            $copy.Generator = $record.Generator
 
             $copy
         }

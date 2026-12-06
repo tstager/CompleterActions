@@ -408,7 +408,7 @@ function Get-Completer
                 }
                 else
                 {
-                    $registrationsByIdentity["Managed:$identity"] = New-CompleterRegistrationRecord -Target $registration -ScriptBlock $registration.ScriptBlock -Source 'Managed' -ImportModule $registration.ImportModule -State 'Stale' -ScriptPath $registration.ScriptPath -Trusted:$registration.Trusted
+                    $registrationsByIdentity["Managed:$identity"] = New-CompleterRegistrationRecord -Target $registration -ScriptBlock $registration.ScriptBlock -Source 'Managed' -ImportModule $registration.ImportModule -State 'Stale' -ScriptPath $registration.ScriptPath -Trusted:$registration.Trusted -Generator $registration.Generator
                 }
 
                 if ($registrationState.ManagedState -in 'Stale', 'Failed' -and $null -ne $registrationState.RuntimeRegistration)
@@ -3573,6 +3573,7 @@ function Copy-CompleterRegistration
             $copy.ImportModule = $record.ImportModule
             $copy.ScriptBlock = $record.ScriptBlock
             $copy.ScriptText = $record.ScriptText
+            $copy.Generator = $record.Generator
 
             $copy
         }
@@ -6818,6 +6819,11 @@ dot-sources it without validating it against the strict import grammar.
 .PARAMETER LoadError
 The error message from the failed lazy load of a 'Failed' record.
 
+.PARAMETER Generator
+The -FromGenerator string a registration was made from, as given. Omitted for
+every registration that did not come from a generator, whose Generator stays
+empty.
+
 .OUTPUTS
 CompleterActions.CompleterRegistration
 Returns a CompleterRegistration instance suitable for internal storage.
@@ -6859,7 +6865,10 @@ function New-CompleterRegistrationRecord
         [switch] $Trusted,
 
         [Parameter()]
-        [string] $LoadError
+        [string] $LoadError,
+
+        [Parameter()]
+        [string] $Generator
     )
 
     foreach ($requiredProperty in 'Key', 'RuntimeKey', 'CommandName', 'ParameterName', 'IsNative', 'TargetType')
@@ -6889,6 +6898,7 @@ function New-CompleterRegistrationRecord
     $registration.ImportModule = $ImportModule
     $registration.ScriptBlock = $ScriptBlock
     $registration.ScriptText = $ScriptBlock.ToString()
+    $registration.Generator = $Generator
 
     return $registration
 }

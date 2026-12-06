@@ -46,6 +46,11 @@ dot-sources it without validating it against the strict import grammar.
 .PARAMETER LoadError
 The error message from the failed lazy load of a 'Failed' record.
 
+.PARAMETER Generator
+The -FromGenerator string a registration was made from, as given. Omitted for
+every registration that did not come from a generator, whose Generator stays
+empty.
+
 .OUTPUTS
 CompleterActions.CompleterRegistration
 Returns a CompleterRegistration instance suitable for internal storage.
@@ -87,7 +92,10 @@ function New-CompleterRegistrationRecord
         [switch] $Trusted,
 
         [Parameter()]
-        [string] $LoadError
+        [string] $LoadError,
+
+        [Parameter()]
+        [string] $Generator
     )
 
     foreach ($requiredProperty in 'Key', 'RuntimeKey', 'CommandName', 'ParameterName', 'IsNative', 'TargetType')
@@ -117,6 +125,7 @@ function New-CompleterRegistrationRecord
     $registration.ImportModule = $ImportModule
     $registration.ScriptBlock = $ScriptBlock
     $registration.ScriptText = $ScriptBlock.ToString()
+    $registration.Generator = $Generator
 
     return $registration
 }
