@@ -35,8 +35,10 @@ The command name to resolve, as the author gave it.
 CompleterActions.CompleterHelpProbeApplication
 Returns a record with Name (as given), Path (the resolved file, or null when
 nothing was found), CanRun, Warning (the not-found or not-run text, or null
-when the application may run), and AliasTarget (the target an app execution
-alias names, or null when Path is not an alias or the alias names none).
+when the application may run), AliasTarget (the target an app execution
+alias names, or null when Path is not an alias or the alias names none), and
+Reason (why a resolved file may not run, without the not-run text's advice,
+or null when nothing was found or the application may run).
 #>
 function Resolve-CompleterHelpProbeApplication
 {
@@ -53,6 +55,7 @@ function Resolve-CompleterHelpProbeApplication
     $path = $null
     $warning = $null
     $aliasTarget = $null
+    $reason = $null
     if ($null -eq $application)
     {
         $warning = "The command '$Name' was not found as an application, so the subcommand table is empty. Pass captured help with -HelpText, or fill the table by hand."
@@ -63,7 +66,6 @@ function Resolve-CompleterHelpProbeApplication
         if ($IsWindows)
         {
             $extension = [System.IO.Path]::GetExtension($path)
-            $reason = $null
             if ([string]::Equals($extension, '.exe', [System.StringComparison]::OrdinalIgnoreCase))
             {
                 $subsystem = Get-CompleterPESubsystem -LiteralPath $path
@@ -140,5 +142,6 @@ function Resolve-CompleterHelpProbeApplication
         CanRun      = $null -ne $path -and $null -eq $warning
         Warning     = $warning
         AliasTarget = $aliasTarget
+        Reason      = $reason
     }
 }

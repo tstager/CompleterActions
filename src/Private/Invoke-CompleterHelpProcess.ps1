@@ -11,7 +11,8 @@ environment plus NO_COLOR=1.
 Standard output and standard error are read concurrently as bytes, one
 ReadAsync per stream at a time. Each stream keeps its first 1 MiB (1048576
 bytes) and keeps draining after that, discarding the rest, so a chatty
-program never blocks on a full pipe. The reads are polled from this thread
+program never blocks on a full pipe; the result says whether standard output
+lost bytes that way. The reads are polled from this thread
 with Task.WaitAny and a timeout, so no callback runs PowerShell code and no
 wait is unbounded.
 
@@ -42,7 +43,10 @@ CompleterActions.CompleterHelpProcessResult
 Returns a record with Status (Exited, TimedOut, HeldOutput, or StartFailed),
 ExitCode (null unless Exited), StandardOutput and StandardError (byte arrays,
 empty unless Exited), ElapsedMilliseconds, ProcessId (null for StartFailed),
-and StartError (the Process.Start exception message, or null).
+StartError (the Process.Start exception message, or null), and
+StandardOutputTruncated ($true when the program wrote more than 1048576 bytes
+to standard output, of which the first 1048576 were kept; $false unless
+Exited).
 #>
 function Invoke-CompleterHelpProcess
 {
@@ -118,11 +122,12 @@ function Invoke-CompleterHelpProcess
                 {
                     $buffer = [byte[]]::new($readSize)
                     [pscustomobject] @{
-                        Stream = $stream
-                        Buffer = $buffer
-                        Data   = [System.IO.MemoryStream]::new()
-                        Task   = $stream.ReadAsync($buffer, 0, $readSize)
-                        Done   = $false
+                        Stream    = $stream
+                        Buffer    = $buffer
+                        Data      = [System.IO.MemoryStream]::new()
+                        Task      = $stream.ReadAsync($buffer, 0, $readSize)
+                        Done      = $false
+                        Truncated = $false
                     }
                 }
             )
@@ -177,6 +182,11 @@ function Invoke-CompleterHelpProcess
                     if ($keep -gt 0)
                     {
                         $reader.Data.Write($reader.Buffer, 0, $keep)
+                    }
+
+                    if ($keep -lt $read)
+                    {
+                        $reader.Truncated = $true
                     }
 
                     $reader.Task = $reader.Stream.ReadAsync($reader.Buffer, 0, $readSize)
@@ -235,20 +245,23 @@ function Invoke-CompleterHelpProcess
 
     $standardOutput = [byte[]]::new(0)
     $standardError = [byte[]]::new(0)
+    $standardOutputTruncated = $false
     if ($status -eq 'Exited')
     {
         $standardOutput = $readers[0].Data.ToArray()
         $standardError = $readers[1].Data.ToArray()
+        $standardOutputTruncated = $readers[0].Truncated
     }
 
     [pscustomobject] [ordered] @{
-        PSTypeName          = 'CompleterActions.CompleterHelpProcessResult'
-        Status              = $status
-        ExitCode            = $exitCode
-        StandardOutput      = $standardOutput
-        StandardError       = $standardError
-        ElapsedMilliseconds = [long] $stopwatch.ElapsedMilliseconds
-        ProcessId           = $processId
-        StartError          = $startError
+        PSTypeName              = 'CompleterActions.CompleterHelpProcessResult'
+        Status                  = $status
+        ExitCode                = $exitCode
+        StandardOutput          = $standardOutput
+        StandardError           = $standardError
+        ElapsedMilliseconds     = [long] $stopwatch.ElapsedMilliseconds
+        ProcessId               = $processId
+        StartError              = $startError
+        StandardOutputTruncated = $standardOutputTruncated
     }
 }

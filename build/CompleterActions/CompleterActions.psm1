@@ -2575,6 +2575,70 @@ function Add-RuntimeCompleterRegistration
 }
 <#
 .SYNOPSIS
+Throws when the text a generator printed may not run.
+
+.DESCRIPTION
+Parses the text once and runs four checks, in this order, before any of it
+runs. The text is refused when it has parse errors; when it defines a function
+or filter named TabExpansion or TabExpansion2, scope-qualified or not; when it
+defines a function or filter with global:; and when it calls neither
+Register-ArgumentCompleter nor Invoke-Expression (or iex) by those unqualified
+names. Definitions and calls are found anywhere in the text, nested ones
+included; a class constructor or method is not a function. The strict grammar
+is not applied. A text that passes returns without output.
+
+.PARAMETER Text
+The decoded standard output of the generator.
+
+.OUTPUTS
+None
+#>
+function Assert-CompleterGeneratorScript
+{
+    [CmdletBinding()]
+    [OutputType([void])]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Text
+    )
+
+    $tokens = $null
+    $parseErrors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput($Text, [ref] $tokens, [ref] $parseErrors)
+
+    if ($parseErrors.Count -gt 0)
+    {
+        $first = $parseErrors[0]
+        throw "The output of the generator is not a PowerShell script: $($parseErrors.Count) parse errors, the first at line $($first.Extent.StartLineNumber), column $($first.Extent.StartColumnNumber): $($first.Message)"
+    }
+
+    $definitions = @($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Parent -isnot [System.Management.Automation.Language.FunctionMemberAst] }, $true))
+
+    foreach ($definition in $definitions)
+    {
+        $name = $definition.Name -replace '^(?:global|local|private|script):', ''
+        if ($name -in 'TabExpansion', 'TabExpansion2')
+        {
+            throw "The output of the generator defines the function '$name', which would replace PowerShell's completion entry point."
+        }
+    }
+
+    foreach ($definition in $definitions)
+    {
+        if ($definition.Name -match '^global:')
+        {
+            throw "The output of the generator defines the global function '$($definition.Name -replace '^global:', '')'."
+        }
+    }
+
+    $call = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -in 'Register-ArgumentCompleter', 'Invoke-Expression', 'iex' }, $true)
+    if ($null -eq $call)
+    {
+        throw 'The output of the generator calls neither Register-ArgumentCompleter nor Invoke-Expression, so it registers no completer.'
+    }
+}
+<#
+.SYNOPSIS
 Asserts that the PowerShell runtime exposes every internal member CompleterActions needs.
 
 .DESCRIPTION
@@ -3312,6 +3376,160 @@ function ConvertTo-CompleterCleanHelpText
     }
 
     $lines -join "`n"
+}
+<#
+.SYNOPSIS
+Splits a generator string into the program and its arguments.
+
+.DESCRIPTION
+Parses the string as PowerShell. It must be one command, with or without the
+call operator &, whose elements are all literal: a bare word or a quoted string
+with no variable or subexpression passes its value, a number passes its text,
+and a parameter token without an attached argument passes its text. The first
+element is the program. Nothing is expanded, so ~ and wildcards reach the
+program as written. Nothing is run.
+
+Anything else throws one message: the rule, then the reason, naming the text.
+The reasons are an empty string, a parse error, more than one statement,
+anything that is not one command, a pipeline, a trailing &, the dot operator,
+a redirection, the stop-parsing token --%, a variable, a subexpression, an
+expandable string, an array, an attached argument, an empty program name, and
+any other element that is not a literal.
+
+.PARAMETER Generator
+The generator string as the user gave it.
+
+.OUTPUTS
+CompleterActions.CompleterGeneratorCommand
+Returns a record with Program (the first element's value) and Arguments (the
+values of the other elements, in order).
+#>
+function ConvertTo-CompleterGeneratorCommand
+{
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyString()]
+        [string] $Generator
+    )
+
+    $rule = "The generator must be one program followed by literal arguments, such as 'rustup completions powershell'."
+
+    if ([string]::IsNullOrWhiteSpace($Generator))
+    {
+        throw "$rule The string is empty."
+    }
+
+    $tokens = $null
+    $parseErrors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput($Generator, [ref] $tokens, [ref] $parseErrors)
+
+    if ($parseErrors.Count -gt 0)
+    {
+        throw "$rule '$Generator' does not parse: $($parseErrors[0].Message)"
+    }
+
+    $endBlock = $ast.EndBlock
+    $plain = $null -ne $endBlock -and $endBlock.Unnamed -and $null -eq $endBlock.Traps -and $null -eq $ast.ParamBlock -and $ast.UsingStatements.Count -eq 0
+
+    if ($plain -and $endBlock.Statements.Count -gt 1)
+    {
+        throw "$rule '$Generator' holds more than one statement."
+    }
+
+    $pipeline = if ($plain -and $endBlock.Statements.Count -eq 1) { $endBlock.Statements[0] }
+    if ($pipeline -isnot [System.Management.Automation.Language.PipelineAst])
+    {
+        throw "$rule '$Generator' is not a command."
+    }
+
+    if ($pipeline.PipelineElements.Count -gt 1)
+    {
+        throw "$rule '$Generator' is a pipeline."
+    }
+
+    if ($pipeline.Background)
+    {
+        throw "$rule '$Generator' ends with &, which would run it as a background job."
+    }
+
+    $command = $pipeline.PipelineElements[0]
+    if ($command -isnot [System.Management.Automation.Language.CommandAst])
+    {
+        throw "$rule '$Generator' is not a command."
+    }
+
+    if ($command.InvocationOperator -eq [System.Management.Automation.Language.TokenKind]::Dot)
+    {
+        throw "$rule '$Generator' uses the dot operator."
+    }
+
+    if ($command.Redirections.Count -gt 0)
+    {
+        throw "$rule '$($command.Redirections[0].Extent.Text)' is a redirection."
+    }
+
+    $values = @(
+        foreach ($element in $command.CommandElements)
+        {
+            $text = $element.Extent.Text
+
+            if ($element -is [System.Management.Automation.Language.StringConstantExpressionAst])
+            {
+                if ($element.StringConstantType -eq [System.Management.Automation.Language.StringConstantType]::BareWord -and $text -ceq '--%')
+                {
+                    throw "$rule '--%' is the stop-parsing token."
+                }
+
+                $element.Value
+            }
+            elseif ($element -is [System.Management.Automation.Language.ConstantExpressionAst])
+            {
+                $text
+            }
+            elseif ($element -is [System.Management.Automation.Language.CommandParameterAst])
+            {
+                if ($null -ne $element.Argument)
+                {
+                    throw "$rule '$text' is a parameter with an attached argument."
+                }
+
+                $text
+            }
+            elseif ($element -is [System.Management.Automation.Language.VariableExpressionAst])
+            {
+                throw "$rule '$text' is a variable."
+            }
+            elseif ($element -is [System.Management.Automation.Language.SubExpressionAst])
+            {
+                throw "$rule '$text' is a subexpression."
+            }
+            elseif ($element -is [System.Management.Automation.Language.ExpandableStringExpressionAst])
+            {
+                throw "$rule '$text' is an expandable string."
+            }
+            elseif ($element -is [System.Management.Automation.Language.ArrayExpressionAst] -or $element -is [System.Management.Automation.Language.ArrayLiteralAst])
+            {
+                throw "$rule '$text' is an array."
+            }
+            else
+            {
+                throw "$rule '$text' is not a literal."
+            }
+        }
+    )
+
+    if ($values[0].Length -eq 0)
+    {
+        throw "$rule The program name in '$Generator' is empty."
+    }
+
+    [pscustomobject] [ordered] @{
+        PSTypeName = 'CompleterActions.CompleterGeneratorCommand'
+        Program    = $values[0]
+        Arguments  = [string[]] @($values | Select-Object -Skip 1)
+    }
 }
 <#
 .SYNOPSIS
@@ -6453,6 +6671,122 @@ function Import-CompleterSetDefinition
 }
 <#
 .SYNOPSIS
+Runs a generator once and returns the script it printed.
+
+.DESCRIPTION
+Runs the program with Invoke-CompleterHelpProcess, as the help probe does: no
+shell or window, standard input closed at once, the temporary directory as
+the working directory, NO_COLOR=1, each stream read up to 1 MiB, and the help
+probe's deadline, $script:CompleterHelpProbeTimeoutSeconds. Standard output is
+decoded with ConvertFrom-CompleterHelpOutput.
+
+Unlike the probe, the run fails when the program could not be started, was
+still running at the deadline, left a process holding its output, exited with
+a code other than 0, wrote more than 1048576 bytes to standard output, or wrote
+only blank text there. Each failure throws its text, which names the program
+path and the arguments joined with single spaces. Standard error is never the
+script. When the run fails on the exit code or on blank output and standard
+error is not blank, the text ends with ' It wrote: ' and the excerpt.
+
+The excerpt is the first three non-blank lines of standard error, as written,
+joined with ' / ', and cut to 500 characters, or to 499 when the 500th would
+split a surrogate pair. When the run succeeds and standard error is not blank,
+it writes one warning, '<path> <arguments>' wrote to standard error: and the
+excerpt, and returns the record.
+
+.PARAMETER Application
+The record Resolve-CompleterGeneratorApplication returned.
+
+.PARAMETER Arguments
+The arguments, each passed as one argument without shell parsing.
+
+.OUTPUTS
+CompleterActions.CompleterGeneratorRun
+Returns a record with Text (the decoded standard output), ExitCode, Bytes (the
+length of standard output in bytes), and ElapsedMilliseconds.
+#>
+function Invoke-CompleterGenerator
+{
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [ValidateNotNull()]
+        [psobject] $Application,
+
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [AllowEmptyString()]
+        [string[]] $Arguments
+    )
+
+    $path = $Application.Path
+    $commandLine = (@($path) + $Arguments) -join ' '
+    $result = Invoke-CompleterHelpProcess -FilePath $path -ArgumentList $Arguments -TimeoutSeconds $script:CompleterHelpProbeTimeoutSeconds
+
+    switch ($result.Status)
+    {
+        'StartFailed'
+        {
+            throw "'$path' could not be started: $($result.StartError)"
+        }
+        'TimedOut'
+        {
+            $limit = $script:CompleterHelpProbeTimeoutSeconds.ToString([System.Globalization.CultureInfo]::InvariantCulture)
+            throw "'$commandLine' did not exit within $limit seconds and was stopped."
+        }
+        'HeldOutput'
+        {
+            throw "'$commandLine' exited but left a process holding its output."
+        }
+    }
+
+    $excerpt = $null
+    $errorText = ConvertFrom-CompleterHelpOutput -Bytes $result.StandardError
+    if (-not [string]::IsNullOrWhiteSpace($errorText))
+    {
+        $lines = @($errorText -split '\r\n|\r|\n' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 3)
+        $excerpt = $lines -join ' / '
+        if ($excerpt.Length -gt 500)
+        {
+            $length = if ([char]::IsHighSurrogate($excerpt[499])) { 499 } else { 500 }
+            $excerpt = $excerpt.Substring(0, $length)
+        }
+    }
+
+    $wrote = if ($null -eq $excerpt) { '' } else { " It wrote: $excerpt" }
+
+    if ($result.ExitCode -ne 0)
+    {
+        throw "'$commandLine' exited with code $($result.ExitCode).$wrote"
+    }
+
+    if ($result.StandardOutputTruncated)
+    {
+        throw "'$commandLine' wrote more than 1048576 bytes to standard output, the limit for a generator."
+    }
+
+    $text = ConvertFrom-CompleterHelpOutput -Bytes $result.StandardOutput
+    if ([string]::IsNullOrWhiteSpace($text))
+    {
+        throw "'$commandLine' wrote no script to standard output.$wrote"
+    }
+
+    if ($null -ne $excerpt)
+    {
+        Write-Warning -Message "'$commandLine' wrote to standard error: $excerpt"
+    }
+
+    [pscustomobject] [ordered] @{
+        PSTypeName          = 'CompleterActions.CompleterGeneratorRun'
+        Text                = $text
+        ExitCode            = $result.ExitCode
+        Bytes               = $result.StandardOutput.Length
+        ElapsedMilliseconds = $result.ElapsedMilliseconds
+    }
+}
+<#
+.SYNOPSIS
 Runs a program once to read its help, under one deadline.
 
 .DESCRIPTION
@@ -6464,7 +6798,8 @@ environment plus NO_COLOR=1.
 Standard output and standard error are read concurrently as bytes, one
 ReadAsync per stream at a time. Each stream keeps its first 1 MiB (1048576
 bytes) and keeps draining after that, discarding the rest, so a chatty
-program never blocks on a full pipe. The reads are polled from this thread
+program never blocks on a full pipe; the result says whether standard output
+lost bytes that way. The reads are polled from this thread
 with Task.WaitAny and a timeout, so no callback runs PowerShell code and no
 wait is unbounded.
 
@@ -6495,7 +6830,10 @@ CompleterActions.CompleterHelpProcessResult
 Returns a record with Status (Exited, TimedOut, HeldOutput, or StartFailed),
 ExitCode (null unless Exited), StandardOutput and StandardError (byte arrays,
 empty unless Exited), ElapsedMilliseconds, ProcessId (null for StartFailed),
-and StartError (the Process.Start exception message, or null).
+StartError (the Process.Start exception message, or null), and
+StandardOutputTruncated ($true when the program wrote more than 1048576 bytes
+to standard output, of which the first 1048576 were kept; $false unless
+Exited).
 #>
 function Invoke-CompleterHelpProcess
 {
@@ -6571,11 +6909,12 @@ function Invoke-CompleterHelpProcess
                 {
                     $buffer = [byte[]]::new($readSize)
                     [pscustomobject] @{
-                        Stream = $stream
-                        Buffer = $buffer
-                        Data   = [System.IO.MemoryStream]::new()
-                        Task   = $stream.ReadAsync($buffer, 0, $readSize)
-                        Done   = $false
+                        Stream    = $stream
+                        Buffer    = $buffer
+                        Data      = [System.IO.MemoryStream]::new()
+                        Task      = $stream.ReadAsync($buffer, 0, $readSize)
+                        Done      = $false
+                        Truncated = $false
                     }
                 }
             )
@@ -6630,6 +6969,11 @@ function Invoke-CompleterHelpProcess
                     if ($keep -gt 0)
                     {
                         $reader.Data.Write($reader.Buffer, 0, $keep)
+                    }
+
+                    if ($keep -lt $read)
+                    {
+                        $reader.Truncated = $true
                     }
 
                     $reader.Task = $reader.Stream.ReadAsync($reader.Buffer, 0, $readSize)
@@ -6688,21 +7032,24 @@ function Invoke-CompleterHelpProcess
 
     $standardOutput = [byte[]]::new(0)
     $standardError = [byte[]]::new(0)
+    $standardOutputTruncated = $false
     if ($status -eq 'Exited')
     {
         $standardOutput = $readers[0].Data.ToArray()
         $standardError = $readers[1].Data.ToArray()
+        $standardOutputTruncated = $readers[0].Truncated
     }
 
     [pscustomobject] [ordered] @{
-        PSTypeName          = 'CompleterActions.CompleterHelpProcessResult'
-        Status              = $status
-        ExitCode            = $exitCode
-        StandardOutput      = $standardOutput
-        StandardError       = $standardError
-        ElapsedMilliseconds = [long] $stopwatch.ElapsedMilliseconds
-        ProcessId           = $processId
-        StartError          = $startError
+        PSTypeName              = 'CompleterActions.CompleterHelpProcessResult'
+        Status                  = $status
+        ExitCode                = $exitCode
+        StandardOutput          = $standardOutput
+        StandardError           = $standardError
+        ElapsedMilliseconds     = [long] $stopwatch.ElapsedMilliseconds
+        ProcessId               = $processId
+        StartError              = $startError
+        StandardOutputTruncated = $standardOutputTruncated
     }
 }
 <#
@@ -7584,6 +7931,52 @@ function Remove-RuntimeCompleterRegistration
 }
 <#
 .SYNOPSIS
+Resolves the program of a generator and throws when it may not run.
+
+.DESCRIPTION
+Resolves the name as the help probe does, with
+Resolve-CompleterHelpProbeApplication: the first application of that name,
+matched literally, so no function, alias, or script of that name is chosen;
+on Windows only a console .exe, or an app execution alias whose target is one.
+A full path resolves too. Nothing is run.
+
+Throws the not-found text when nothing resolves, and the not-run text with the
+resolver's reason alone, without the help probe's advice to pass -HelpText,
+when the file resolves but may not run.
+
+.PARAMETER Name
+The program as the generator string gives it.
+
+.OUTPUTS
+CompleterActions.CompleterHelpProbeApplication
+Returns the resolver's record of an application that may run.
+#>
+function Resolve-CompleterGeneratorApplication
+{
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
+        [string] $Name
+    )
+
+    $application = Resolve-CompleterHelpProbeApplication -Name $Name
+
+    if ($null -eq $application.Path)
+    {
+        throw "The program '$Name' was not found as an application."
+    }
+
+    if (-not $application.CanRun)
+    {
+        throw "'$($application.Path)' was not run: $($application.Reason)."
+    }
+
+    $application
+}
+<#
+.SYNOPSIS
 Resolves the program a help probe would run and decides whether it may run.
 
 .DESCRIPTION
@@ -7619,8 +8012,10 @@ The command name to resolve, as the author gave it.
 CompleterActions.CompleterHelpProbeApplication
 Returns a record with Name (as given), Path (the resolved file, or null when
 nothing was found), CanRun, Warning (the not-found or not-run text, or null
-when the application may run), and AliasTarget (the target an app execution
-alias names, or null when Path is not an alias or the alias names none).
+when the application may run), AliasTarget (the target an app execution
+alias names, or null when Path is not an alias or the alias names none), and
+Reason (why a resolved file may not run, without the not-run text's advice,
+or null when nothing was found or the application may run).
 #>
 function Resolve-CompleterHelpProbeApplication
 {
@@ -7637,6 +8032,7 @@ function Resolve-CompleterHelpProbeApplication
     $path = $null
     $warning = $null
     $aliasTarget = $null
+    $reason = $null
     if ($null -eq $application)
     {
         $warning = "The command '$Name' was not found as an application, so the subcommand table is empty. Pass captured help with -HelpText, or fill the table by hand."
@@ -7647,7 +8043,6 @@ function Resolve-CompleterHelpProbeApplication
         if ($IsWindows)
         {
             $extension = [System.IO.Path]::GetExtension($path)
-            $reason = $null
             if ([string]::Equals($extension, '.exe', [System.StringComparison]::OrdinalIgnoreCase))
             {
                 $subsystem = Get-CompleterPESubsystem -LiteralPath $path
@@ -7724,6 +8119,7 @@ function Resolve-CompleterHelpProbeApplication
         CanRun      = $null -ne $path -and $null -eq $warning
         Warning     = $warning
         AliasTarget = $aliasTarget
+        Reason      = $reason
     }
 }
 <#
