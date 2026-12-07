@@ -192,6 +192,9 @@ BeforeAll {
         @{ CommandName = 'Invoke-CaTool'; ParameterName = 'Name'; CompleterType = 'Parameter' }
         @{ CommandName = 'Invoke-CaTool'; ParameterName = 'Flag'; CompleterType = 'Parameter' }
         @{ CommandName = 'Invoke-TestTool'; ParameterName = 'Name'; CompleterType = 'Parameter' }
+        @{ CommandName = 'Invoke-TestAdvTool'; ParameterName = 'Name'; CompleterType = 'Parameter' }
+        @{ CommandName = 'Invoke-TestAdvTool'; ParameterName = 'Other'; CompleterType = 'Parameter' }
+        @{ CommandName = 'Invoke-TestNoSuchTool'; ParameterName = 'Name'; CompleterType = 'Parameter' }
     )
 }
 
@@ -219,7 +222,13 @@ Describe 'Measure-Completer' {
 
         function global:Invoke-TestTool
         {
-            param([Alias('Nm')] [string] $Name, [string] $Other)
+            param([Alias('Nm')] [string] $Name, [string] $Other, [switch] $Flag)
+        }
+
+        function global:Invoke-TestAdvTool
+        {
+            [CmdletBinding()]
+            param([string] $Name, [string] $Other)
         }
     }
 
@@ -231,7 +240,7 @@ Describe 'Measure-Completer' {
 
         # A Function:\global:<name> path removes nothing, so the functions are removed by name, as only the global
         # scope defines them.
-        foreach ($functionName in 'catool', 'Invoke-CaTool', 'Invoke-TestTool')
+        foreach ($functionName in 'catool', 'Invoke-CaTool', 'Invoke-TestTool', 'Invoke-TestAdvTool')
         {
             Remove-Item -Path "Function:\$functionName" -ErrorAction SilentlyContinue
         }
@@ -244,7 +253,7 @@ Describe 'Measure-Completer' {
         Remove-Variable -Name 'CompleterMeasureCalls' -Scope Global -ErrorAction SilentlyContinue
         Remove-Module -Name 'CompleterActions' -Force -ErrorAction SilentlyContinue
 
-        Get-Command -Name 'catool', 'Invoke-CaTool', 'Invoke-TestTool', 'icat', 'pt', 'catoolalias' -CommandType Function, Alias -ErrorAction Ignore |
+        Get-Command -Name 'catool', 'Invoke-CaTool', 'Invoke-TestTool', 'Invoke-TestAdvTool', 'icat', 'pt', 'catoolalias' -CommandType Function, Alias -ErrorAction Ignore |
             Should -BeNullOrEmpty -Because 'the tests leave no global function or alias behind'
         Get-Variable -Name 'CompleterMeasureCalls' -Scope Global -ErrorAction Ignore | Should -BeNullOrEmpty
     }
@@ -594,9 +603,12 @@ Describe 'Measure-Completer' {
             @{ Line = 'Invoke-TestTool -Name a -Name b'; Cursor = 31; Word = 'b'; Target = 'Invoke-TestTool:Name' }
             @{ Line = 'Invoke-TestTool -Other x'; Cursor = 24; Word = 'x'; Target = 'Invoke-TestTool:Name' }
             @{ Line = 'Invoke-TestTool -Other:x'; Cursor = 18; Word = ''; Target = 'Invoke-TestTool:Name' }
+            @{ Line = 'Invoke-TestTool -Flag:'; Cursor = 22; Word = ''; Target = 'Invoke-TestTool:Name' }
             @{ Line = 'Invoke-TestTool -- '; Cursor = 19; Word = ''; Target = 'Invoke-TestTool:Name' }
+            @{ Line = 'Invoke-TestTool -Name a,"y"'; Cursor = 27; Word = '"y"'; Target = 'Invoke-TestTool:Name' }
             @{ Line = 'probetool -- -x'; Cursor = 15; Word = '-x'; Target = 'probetool' }
             @{ Line = 'probetool [int]::MaxValue'; Cursor = 25; Word = '[int]::MaxValue'; Target = 'probetool' }
+            @{ Line = "probetool a,'y'"; Cursor = 15; Word = "'y'"; Target = 'probetool' }
         ) {
             param($Line, $Cursor, $Word, $Target)
 
@@ -737,6 +749,55 @@ Describe 'Measure-Completer' {
             @($CompleterMeasureCalls).Count | Should -Be 0
         }
 
+        It 'refuses <Case> under -ErrorAction <ErrorAction> in a script with no try around the call, measuring nothing' -TestCases @(
+            @{ Case = '-CursorPosition without -InputText'; ErrorAction = 'SilentlyContinue'; Text = 'Failed to measure the completer. -CursorPosition needs -InputText, because the default line differs for each target.' }
+            @{ Case = 'a cursor past the end'; ErrorAction = 'SilentlyContinue'; Text = 'Failed to measure the completer. CursorPosition 20 is past the end of InputText, which has 8 characters.' }
+            @{ Case = 'the cursor on the command name'; ErrorAction = 'Ignore'; Text = "Failed to measure the completer. The cursor at position 3 is on the command name 'catool'. Place it in an argument." }
+        ) {
+            param($Case, $ErrorAction, $Text)
+
+            # A try anywhere around a throw catches it whatever the preference, so the call runs in a script without one.
+            $childPath = Join-Path -Path $TestDrive -ChildPath 'measure-line-erroraction.ps1'
+            Set-Content -LiteralPath $childPath -Encoding utf8 -Value @'
+param([string] $ManifestPath, [string] $Case, [string] $Preference)
+
+Import-Module -Name $ManifestPath -Force
+$global:MeasureLineCalls = 0
+$null = Register-Completer -CommandName 'catool' -Native -ScriptBlock {
+    param($wordToComplete, $commandAst, $cursorPosition)
+
+    $global:MeasureLineCalls++
+    'n1'
+}
+
+$parameters = switch ($Case)
+{
+    '-CursorPosition without -InputText' { @{ CursorPosition = 3 } }
+    'a cursor past the end' { @{ InputText = 'catool a'; CursorPosition = 20 } }
+    'the cursor on the command name' { @{ InputText = 'catool a'; CursorPosition = 3 } }
+}
+
+$Error.Clear()
+$records = @(Measure-Completer -CommandName 'catool' -Native @parameters -ErrorAction $Preference)
+
+[pscustomobject] @{
+    ModuleBase = (Get-Module -Name 'CompleterActions').ModuleBase
+    Records    = $records.Count
+    Calls      = $global:MeasureLineCalls
+    Error      = $Error[0].Exception.Message
+} | ConvertTo-Json -Compress
+'@
+
+            $output = @(& $script:PwshPath -NoProfile -NoLogo -NonInteractive -File $childPath -ManifestPath $script:ManifestPath -Case $Case -Preference $ErrorAction 2>&1)
+
+            $LASTEXITCODE | Should -Be 0 -Because ($output -join [Environment]::NewLine)
+            $result = $output[-1] | ConvertFrom-Json
+            $result.ModuleBase | Should -Be $script:RepoRoot
+            $result.Records | Should -Be 0
+            $result.Calls | Should -Be 0
+            $result.Error | Should -BeExactly $Text
+        }
+
         It 'refuses each target a line does not run, measures the target it runs, and leaves a Pending target unloaded' {
             Register-TestCaTool
             $null = Register-Completer -CommandName 'other' -Native -ScriptBlock {
@@ -796,6 +857,54 @@ Describe 'Measure-Completer' {
             $output[0].TargetObject | Should -BeExactly 'Invoke-CaTool:Name'
             $output[0].Exception.Message | Should -BeExactly "Failed to measure the completer 'Invoke-CaTool:Name'. $Text"
             @($CompleterMeasureCalls).Count | Should -Be 0
+        }
+
+        It 'resolves the parameter before -- in <Line> as the engine does, <Outcome>, and adds no other error to $Error or -ErrorVariable' -TestCases @(
+            @{ Line = 'Invoke-TestTool -Bogus --'; Target = 'Invoke-TestTool:Name'; Outcome = 'refusing an unknown parameter' }
+            @{ Line = 'Invoke-TestAdvTool -Ou --'; Target = 'Invoke-TestAdvTool:Other'; Outcome = 'refusing a prefix of two common parameters' }
+            @{ Line = 'Invoke-TestNoSuchTool -Name --'; Target = 'Invoke-TestNoSuchTool:Name'; Outcome = 'refusing a command that does not resolve' }
+            @{ Line = 'Invoke-TestAdvTool -O --'; Target = 'Invoke-TestAdvTool:Other'; Outcome = 'measuring a prefix that names one parameter of the command beside common ones' }
+        ) {
+            param($Line, $Target, $Outcome)
+
+            foreach ($registeredTarget in 'Invoke-TestTool:Name', 'Invoke-TestAdvTool:Name', 'Invoke-TestAdvTool:Other', 'Invoke-TestNoSuchTool:Name')
+            {
+                $commandName, $parameterName = $registeredTarget -split ':'
+                Register-ArgumentCompleter -CommandName $commandName -ParameterName $parameterName -ScriptBlock {
+                    param($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameters)
+
+                    $CompleterMeasureCalls.Add([pscustomobject] @{ Target = "${commandName}:$parameterName"; Word = $wordToComplete })
+                    'zz'
+                }
+            }
+
+            $null = TabExpansion2 -InputScript $Line -CursorColumn $Line.Length
+            $engine = @(Get-TestCall -Target $Target)
+            $CompleterMeasureCalls.Clear()
+            $commandName, $parameterName = $Target -split ':'
+            # $Error keeps at most $MaximumErrorCount entries, newest first, so the new entries are those before the newest old one.
+            $newestBefore = if ($Error.Count -gt 0) { $Error[0] } else { $null }
+
+            $records = @(Measure-Completer -CommandName $commandName -ParameterName $parameterName -InputText $Line -ErrorAction SilentlyContinue -ErrorVariable measureErrors)
+
+            $added = @(foreach ($entry in $Error) { if ([object]::ReferenceEquals($entry, $newestBefore)) { break }; $entry })
+            if ($engine.Count -gt 0)
+            {
+                $engine[0].Word | Should -BeExactly '--'
+                $records.Count | Should -Be 1
+                $records[0].WordToComplete | Should -BeExactly '--'
+                $measureErrors.Count | Should -Be 0
+                $added.Count | Should -Be 0
+            }
+            else
+            {
+                $records.Count | Should -Be 0
+                $measureErrors.Count | Should -Be 1
+                $measureErrors[0].Exception.Message | Should -BeExactly "Failed to measure the completer '$Target'. The cursor at position $($Line.Length) is on a parameter name, where PowerShell calls no argument completer."
+                $added.Count | Should -Be 1 -Because 'only the refusal is added'
+            }
+
+            $Outcome -like 'measuring*' | Should -Be ($engine.Count -gt 0) -Because 'the engine calls the completer exactly when the row measures'
         }
     }
 

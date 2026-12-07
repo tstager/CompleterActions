@@ -891,28 +891,31 @@ function Measure-Completer
             )
         }
 
-        if ($PSBoundParameters.ContainsKey('CursorPosition') -and -not $hasInputText)
+        try
         {
-            throw 'Failed to measure the completer. -CursorPosition needs -InputText, because the default line differs for each target.'
-        }
-
-        if ($hasInputText)
-        {
-            $lineCursorPosition = if ($PSBoundParameters.ContainsKey('CursorPosition')) { $CursorPosition } else { $InputText.Length }
-
-            if ($lineCursorPosition -gt $InputText.Length)
+            if ($PSBoundParameters.ContainsKey('CursorPosition') -and -not $hasInputText)
             {
-                throw "Failed to measure the completer. CursorPosition $lineCursorPosition is past the end of InputText, which has $($InputText.Length) characters."
+                throw '-CursorPosition needs -InputText, because the default line differs for each target.'
             }
 
-            try
+            if ($hasInputText)
             {
+                $lineCursorPosition = if ($PSBoundParameters.ContainsKey('CursorPosition')) { $CursorPosition } else { $InputText.Length }
+
+                if ($lineCursorPosition -gt $InputText.Length)
+                {
+                    throw "CursorPosition $lineCursorPosition is past the end of InputText, which has $($InputText.Length) characters."
+                }
+
                 $invocations[$InputText] = ConvertTo-CompleterInvocation -InputText $InputText -CursorPosition $lineCursorPosition
             }
-            catch
-            {
-                throw "Failed to measure the completer. $($_.Exception.Message)"
-            }
+        }
+        catch
+        {
+            # ThrowTerminatingError, unlike throw, is not silenced by -ErrorAction SilentlyContinue or Ignore, so a
+            # refused line never lets process measure the end of the line instead.
+            $exception = [System.InvalidOperationException]::new("Failed to measure the completer. $($_.Exception.Message)", $_.Exception)
+            $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new($exception, 'CompleterMeasureFailed', [System.Management.Automation.ErrorCategory]::InvalidOperation, $null))
         }
     }
 
@@ -1058,9 +1061,26 @@ function Measure-Completer
 
                             if ($previous -is [System.Management.Automation.Language.CommandParameterAst] -and $null -eq $previous.Argument)
                             {
-                                # The engine resolves the parameter as ResolveParameter does: its name, an alias, or a unique prefix.
-                                $previousName = try { (Get-Command -Name ([System.Management.Automation.WildcardPattern]::Escape($registration.CommandName)) -ErrorAction Stop).ResolveParameter($previous.ParameterName).Name } catch { $null }
-                                $isParameterName = $previousName -ne $registration.ParameterName
+                                # The engine's binder resolves the parameter to the one whose name or alias it is, ignoring
+                                # case, or else to the one whose name or alias it begins, a parameter of the command preferred
+                                # over a common one; anything else it leaves unbound. Resolved here without an exception, which
+                                # would reach $Error and the caller's -ErrorVariable.
+                                $previousName = $previous.ParameterName
+                                $command = Get-Command -Name ([System.Management.Automation.WildcardPattern]::Escape($registration.CommandName)) -ErrorAction Ignore | Select-Object -First 1
+                                $parameters = if ($null -ne $command) { @($command.Parameters.Values) } else { @() }
+                                $resolved = @($parameters | Where-Object { @($_.Name; $_.Aliases).Where({ [string]::Equals($_, $previousName, [System.StringComparison]::OrdinalIgnoreCase) }).Count -gt 0 })
+
+                                if ($resolved.Count -eq 0)
+                                {
+                                    $resolved = @($parameters | Where-Object { @($_.Name; $_.Aliases).Where({ $_.StartsWith($previousName, [System.StringComparison]::InvariantCultureIgnoreCase) }).Count -gt 0 })
+
+                                    if ($resolved.Count -gt 1)
+                                    {
+                                        $resolved = @($resolved | Where-Object { -not ([System.Management.Automation.Cmdlet]::CommonParameters.Contains($_.Name) -or [System.Management.Automation.Cmdlet]::OptionalCommonParameters.Contains($_.Name)) })
+                                    }
+                                }
+
+                                $isParameterName = -not ($resolved.Count -eq 1 -and [string]::Equals($resolved[0].Name, $registration.ParameterName, [System.StringComparison]::OrdinalIgnoreCase))
                             }
                         }
 
