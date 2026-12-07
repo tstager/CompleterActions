@@ -219,7 +219,7 @@ Get-Completer -State Pending | Measure-Completer
 Register-Completer -CommandName rustup -FromGenerator 'rustup completions powershell'
 ```
 
-The program runs once, and the PowerShell it prints runs once in a capture module, with your session's rights: it is trusted code, as for the `Invoke-Expression` line it replaces. Checks refuse the wrong shell's output and a script that replaces `TabExpansion2`, and the PSReadLine and global-alias commands a script calls by their plain names are not run, but these are guard rails, not a sandbox. Every target `-CommandName` names is registered, or none is, and the same line again is a no-op while the tool prints the same completer. A tool whose name resolves to a `.cmd` shim on Windows, such as `npm`, cannot be named. `about_Import_Completers` covers it in full, under REGISTERING A TOOL'S OWN COMPLETION SCRIPT.
+The program runs once, and the PowerShell it prints runs once in a capture module, with your session's rights: it is trusted code, as for the `Invoke-Expression` line it replaces. Checks refuse the wrong shell's output and a script that replaces `TabExpansion2`, and `Set-PSReadLineKeyHandler`, `Remove-PSReadLineKeyHandler`, `Set-PSReadLineOption`, `Import-Module`, and `Set-Alias` or `New-Alias` with `-Scope Global` are not run when a script calls them by their plain names, but these are guard rails, not a sandbox. Every target `-CommandName` names is registered, or none is, and the same line again is a no-op while the tool prints the same completer. A tool whose name resolves to a `.cmd` shim on Windows, such as `npm`, cannot be named. `about_Import_Completers` covers it in full, under REGISTERING A TOOL'S OWN COMPLETION SCRIPT.
 
 ### Query registrations
 

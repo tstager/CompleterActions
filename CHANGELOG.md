@@ -43,8 +43,10 @@ import; they are listed under Changed.
   defines a `global:` function, or calls neither
   `Register-ArgumentCompleter` nor `Invoke-Expression`. It then runs once
   in a capture module where `Register-ArgumentCompleter` records the
-  registrations and where the PSReadLine commands, `Import-Module`, and
-  global aliases are not run, with a warning each. The native targets
+  registrations and where `Set-PSReadLineKeyHandler`,
+  `Remove-PSReadLineKeyHandler`, `Set-PSReadLineOption`, `Import-Module`,
+  and `Set-Alias` or `New-Alias` with `-Scope Global` are not run, with a
+  warning each. The native targets
   `-CommandName` names are registered all or none, as managed, trusted
   records. The same generator with the same completer text again is a
   no-op; anything else over an existing registration needs `-Force`. The

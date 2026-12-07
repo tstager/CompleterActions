@@ -111,9 +111,14 @@ from the completer reach their streams, as at the prompt. `-ErrorAction`
 applies to the command's own errors only.
 
 `ResultCount` is the number of items the completer wrote that are not
-`$null`, an item that is itself a collection counting once, which is the
-number of matches the engine makes of them. The matches are not on the
-record; `Test-CompleterRegistration -TargetOnly` shows them.
+`$null`, an item that is itself a collection counting once. For ordinary
+string and `CompletionResult` output it is the number of matches the engine
+makes of them. It does not show two cases where the prompt shows fewer: on
+PowerShell 7.4 to 7.6 a `$null` item makes the engine fail the whole
+completion, so Tab completes nothing although `ResultCount` counts the other
+items, and on 7.7, which skips a `$null` item, an empty string is counted but
+makes no match. The matches are not on the record;
+`Test-CompleterRegistration -TargetOnly` shows them.
 `ElapsedMilliseconds` times the call alone with a high-resolution timer. Each
 target is called once, so the first call of a completer includes the
 compilation the first tab press pays. A completer that blocks, for example on
