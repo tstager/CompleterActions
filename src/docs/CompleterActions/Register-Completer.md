@@ -404,7 +404,9 @@ defines a function or filter named `TabExpansion` or `TabExpansion2`, defines a
 `Invoke-Expression`. The text then runs once, as one script block dot-sourced
 in a new capture module, with the `Stop` error preference, so any error fails
 the call; the preference is read-only there, so a text that assigns
-`$ErrorActionPreference` at its top level fails too. In that module
+`$ErrorActionPreference` at its top level fails too. An `exit`, or an
+unlabeled `break` or `continue` at its top level, ends the text there, and
+what it registered before is captured. In that module
 `Register-ArgumentCompleter` records each registration instead of writing it,
 and `Set-PSReadLineKeyHandler`, `Remove-PSReadLineKeyHandler`,
 `Set-PSReadLineOption`, `Import-Module`, and `Set-Alias` or `New-Alias` with
