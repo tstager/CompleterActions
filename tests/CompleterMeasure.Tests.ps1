@@ -219,7 +219,7 @@ Describe 'Measure-Completer' {
 
         function global:Invoke-TestTool
         {
-            param([string] $Name, [string] $Other)
+            param([Alias('Nm')] [string] $Name, [string] $Other)
         }
     }
 
@@ -469,7 +469,14 @@ Describe 'Measure-Completer' {
             @{ Line = 'Invoke-TestTool -Name --'; Cursor = 24; Target = 'Parameter' }
             @{ Line = 'Invoke-TestTool -Name:--'; Cursor = 24; Target = 'Parameter' }
             @{ Line = 'Invoke-TestTool -Na --'; Cursor = 22; Target = 'Parameter' }
+            @{ Line = 'Invoke-TestTool -Nm --'; Cursor = 22; Target = 'Parameter' }
+            @{ Line = 'Invoke-TestTool -Nm:--'; Cursor = 22; Target = 'Parameter' }
             @{ Line = 'Invoke-TestTool -NAME:--'; Cursor = 24; Target = 'Parameter' }
+            @{ Line = "Invoke-TestTool -Name $([char] 0x2013)$([char] 0x2013)"; Cursor = 24; Target = 'Parameter' }
+            @{ Line = "Invoke-TestTool -Name:-$([char] 0x2014)"; Cursor = 24; Target = 'Parameter' }
+            @{ Line = 'Invoke-TestTool -Name -,-'; Cursor = 25; Target = 'Parameter' }
+            @{ Line = 'Invoke-TestTool -Name `-,x'; Cursor = 24; Target = 'Parameter' }
+            @{ Line = 'Invoke-TestTool -Name "-",-'; Cursor = 27; Target = 'Parameter' }
             @{ Line = 'Invoke-TestTool -Name "--"'; Cursor = 26; Target = 'Parameter' }
             @{ Line = 'Invoke-TestTool -Name ---'; Cursor = 25; Target = 'Parameter' }
             @{ Line = 'Invoke-TestTool -Name "-x"'; Cursor = 26; Target = 'Parameter' }
@@ -559,9 +566,13 @@ Describe 'Measure-Completer' {
             @{ Line = 'Invoke-TestTool -Name:"-"'; Cursor = 25; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 25 is on '`"-`"', a lone dash, where PowerShell calls no argument completer." }
             @{ Line = 'Invoke-TestTool "-"'; Cursor = 19; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 19 is on '`"-`"', a lone dash, where PowerShell calls no argument completer." }
             @{ Line = 'Invoke-TestTool -Name " -"'; Cursor = 26; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 26 is on '`" -`"', a lone dash, where PowerShell calls no argument completer." }
+            @{ Line = 'Invoke-TestTool -Name "-","x"'; Cursor = 25; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 25 is on '`"-`"', a lone dash, where PowerShell calls no argument completer." }
+            @{ Line = "Invoke-TestTool -Name a,'-'"; Cursor = 27; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 27 is on ''-'', a lone dash, where PowerShell calls no argument completer." }
             @{ Line = 'Invoke-TestTool -- -Name'; Cursor = 24; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 24 is after '--', where PowerShell calls no argument completer." }
             @{ Line = 'Invoke-TestTool -- a'; Cursor = 20; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 20 is after '--', where PowerShell calls no argument completer." }
             @{ Line = 'Invoke-TestTool -Name -- b'; Cursor = 26; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 26 is after '--', where PowerShell calls no argument completer." }
+            @{ Line = "Invoke-TestTool -Name $([char] 0x2013)$([char] 0x2013) b"; Cursor = 26; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 26 is after '--', where PowerShell calls no argument completer." }
+            @{ Line = "Invoke-TestTool $([char] 0x2013)- a"; Cursor = 20; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 20 is after '--', where PowerShell calls no argument completer." }
         ) {
             param($Line, $Cursor, $Target, $Text)
 

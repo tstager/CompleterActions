@@ -867,6 +867,9 @@ function Measure-Completer
         $measuredTargets = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
         $invocations = [System.Collections.Generic.Dictionary[string, psobject]]::new([System.StringComparer]::Ordinal)
         $hasInputText = $PSBoundParameters.ContainsKey('InputText')
+        # The tokenizer takes any two of PowerShell's dash characters (hyphen-minus, en dash, em dash, horizontal
+        # bar) for the '--' token.
+        $dashDashPattern = '^[-{0}{1}{2}]{{2}}$' -f [char] 0x2013, [char] 0x2014, [char] 0x2015
 
         # A plain function, not an advanced one, so the error is written by
         # Measure-Completer itself: it names Measure-Completer and sets $? to false.
@@ -1049,7 +1052,7 @@ function Measure-Completer
                         $isParameterName = $element -is [System.Management.Automation.Language.CommandParameterAst] -or
                             ($element -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $element.StringConstantType -eq 'BareWord' -and $element.Extent.Text -eq '-' -and $element.Parent -is [System.Management.Automation.Language.CommandAst])
 
-                        if ($isParameterName -and $element.Extent.Text -eq '--')
+                        if ($isParameterName -and $element.Extent.Text -match $dashDashPattern)
                         {
                             $previous = $commandElements[$commandElements.IndexOf($element) - 1]
 
@@ -1066,13 +1069,14 @@ function Measure-Completer
                             $reason = "The cursor at position $($invocation.CursorPosition) is on a parameter name, where PowerShell calls no argument completer."
                         }
                         # '--' ends the parameters, and the engine calls no completer for the element after it ('-- a', '-Name -- b').
-                        elseif (@($commandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] -and $_.Extent.Text -eq '--' -and $_.Extent.EndOffset -le $element.Extent.StartOffset }).Count -gt 0)
+                        elseif (@($commandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] -and $_.Extent.Text -match $dashDashPattern -and $_.Extent.EndOffset -le $element.Extent.StartOffset }).Count -gt 0)
                         {
                             $reason = "The cursor at position $($invocation.CursorPosition) is after '--', where PowerShell calls no argument completer."
                         }
                         # The engine takes a string whose value is a dash, spaces around it aside, for a parameter name being typed,
-                        # except as an item of an array.
-                        elseif ($element -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $element.Value.Trim() -eq '-' -and $element.Parent -isnot [System.Management.Automation.Language.ArrayLiteralAst])
+                        # except a bare item of an array, which it passes as the word. A quoted item of an array it never passes.
+                        elseif ($element -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $element.Value.Trim() -eq '-' -and
+                            -not ($element.Parent -is [System.Management.Automation.Language.ArrayLiteralAst] -and $element.StringConstantType -eq 'BareWord'))
                         {
                             $reason = "The cursor at position $($invocation.CursorPosition) is on '$($element.Extent.Text)', a lone dash, where PowerShell calls no argument completer."
                         }
