@@ -336,6 +336,40 @@ The owner answered every s13 question as recommended on 2026-12-06. The branch n
 
 The larger effects of another answer: Q2 drops the `Command` set and changes check 1's form (WP2); Q3 shields only the local preference and changes check 9 (WP2); Q4 leaves the `Script` set's recorder as it is (WP3, check 22); Q8 moves choice 9 into every set and changes the tests at 1430 and 1472 (WP5); Q9 turns WP3's no-op functions into a parse-time refusal in WP4; Q11 adds a refusal to WP4 and drops the `just` fixture's success path; Q12 turns the capture's errors into warnings (WP3, WP5); Q13 removes choice 10; Q14 removes the restore from WP3; Q15's alternative adds a `cmd.exe` path to WP4; Q16, Q18, Q19, and Q20 each add a parameter and its help to WP4 or WP2.
 
+## Rulings after implementation (2026-12-07)
+
+The owner ruled on the sixteen open items the final reviews left. The table is the record; the spec carries the behaviour (its section 14.2).
+
+| Item | Ruling | Where it lands |
+| --- | --- | --- |
+| 1 An output item whose `ToString()` throws | counts in `DiscardedCount` | code and tests, spec s2.3, check 10 |
+| 2 A `break` or `continue` to a label the text does not define | refused before running | code and tests, spec s3.3 item 5, check 17 |
+| 3 `$ErrorActionPreference` in the capture | stays `Stop` and read-only | spec s3.4 |
+| 4 The spec body | folded in place; s14 is a change record | spec |
+| 5 The completer's errors in `$Error` | left; documented | help, spec s2.3 |
+| 6 The counting cost (about 21 microseconds per plain item) | accepted | none |
+| 7 CI time (the Test step grew 1 to 4.7 minutes per leg) | accepted for the preview | follow-up 1 below |
+| 8 The cost of a `-FromGenerator` call | the preview ships eager | follow-ups 2 and 3 below |
+| 9 The view and the culture | the view keeps the current culture; its test is culture-independent | tests, check 12 |
+| 10 Check 4 on Linux | the rows that are not Windows-specific run there | tests, check 4 |
+| 11 The `winget` test deadline (commit `7efbfbb`) | stays in the pull request | none |
+| 12 Commit trailers | each commit names the model that wrote it; a branch may carry more than one | the commit rule below |
+| 13 The 7.7 fallback sentence in the help | kept; added to the spec | spec s2.3 |
+| 14 A lone empty-string item | the 7.7 rule on every engine; documented | spec s2.3, help |
+| 15 The dash forms of a parameter target | patched to follow the engine before the preview | code and tests, spec s2.2, checks 4 and 6 |
+| 16 Departures from this plan | accepted | the list below |
+
+**Accepted departures.** Two private functions outside the file lists (`src/Private/Get-CompleterFakeBoundParameter.ps1`, `src/Private/Resolve-CompleterGeneratorApplication.ps1`); the success warning is written by `Invoke-CompleterGenerator` and the neutralised-command warnings by `Import-CompleterScriptDefinition`, not by `Register-Completer`; `.github/copilot-instructions.md` was edited; `src/Public/Import-CompleterScript.ps1` changed in its comment help only; `tests/CompleterHelpProbe.Tests.ps1` gives the real `winget` probe a 30-second deadline.
+
+**The commit rule, restated.** Milestone 1's pre-PR check expected one trailer line across a branch. For this milestone each commit ends with exactly one trailer naming the model that wrote it, and the branch as a whole may name several models. No session line, as before.
+
+**Follow-ups owed before stable 3.2.0,** none of which blocks the preview:
+
+1. Measure which tests account for the longer CI Test step and trim what is cheap to trim.
+2. Make the static checks of the generator's output cheaper without changing behaviour (the timing study put about 210 ms of `uv`'s 363 ms there).
+3. Run an isolating experiment on the one-time cost of about 330 ms that the first `-FromGenerator` call in a process pays, before deciding whether to move that path into the compiled core.
+
+The timing record is `%LOCALAPPDATA%\Temp\m32\scratch\perf\fromgenerator-timing.md`.
 ## Spec points still open
 
 The eight points raised on the first draft are resolved in the spec. These remain; none blocks the plan, which takes the reading given.
