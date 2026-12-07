@@ -1180,6 +1180,26 @@ $records = @($output | Where-Object { $_ -is [CompleterActions.CompleterMeasurem
             $measureErrors.Count | Should -Be 0
         }
 
+        It 'keeps ErrorCount and Error to the completer''s own errors when it also writes discarded items' {
+            $null = Register-Completer -CommandName 'measurecount' -Native -ScriptBlock {
+                param($wordToComplete, $commandAst, $cursorPosition)
+
+                Write-Error 'x'
+                'aa'
+                $null
+                ''
+            }
+
+            $output = @(Measure-Completer -CommandName 'measurecount' -Native 3>&1 2>&1)
+
+            $output.Count | Should -Be 1 -Because 'Measure-Completer writes no warning and no error for a discarded item'
+            $output[0] | Should -BeOfType ([CompleterActions.CompleterMeasurement])
+            $output[0].ResultCount | Should -Be 1
+            $output[0].DiscardedCount | Should -Be 2
+            $output[0].ErrorCount | Should -Be 1
+            $output[0].Error | Should -BeExactly ''
+        }
+
         It 'lets host, warning, and information output of the completer reach their streams' {
             $null = Register-Completer -CommandName 'measurestreams' -Native -ScriptBlock {
                 param($wordToComplete, $commandAst, $cursorPosition)
@@ -1220,11 +1240,12 @@ $records = @($output | Where-Object { $_ -is [CompleterActions.CompleterMeasurem
 
             $null = Register-Completer -CommandName 'measurecount' -Native -ScriptBlock $Completer
 
-            $records = @(Measure-Completer -CommandName 'measurecount' -Native)
+            $records = @(Measure-Completer -CommandName 'measurecount' -Native 3>&1 2>&1)
 
-            $records.Count | Should -Be 1
+            $records.Count | Should -Be 1 -Because 'a discarded item makes Measure-Completer write no warning and no error'
             $records[0].ResultCount | Should -Be $ResultCount
             $records[0].DiscardedCount | Should -Be $DiscardedCount
+            $records[0].ErrorCount | Should -Be 0
 
             # A native completer that makes no match falls back to file names, so the engine completes in an empty directory.
             $emptyDirectory = New-Item -ItemType Directory -Path (Join-Path -Path $TestDrive -ChildPath 'measurecount') -Force
