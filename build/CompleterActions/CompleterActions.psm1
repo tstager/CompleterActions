@@ -1033,18 +1033,52 @@ function Measure-Completer
                         $commandValue, (Get-Alias -Name ([System.Management.Automation.WildcardPattern]::Escape($commandValue)) -Scope Global -ErrorAction Ignore).ResolvedCommandName
                     }
 
+                    $element = $invocation.Element
+                    $commandElements = $invocation.CommandAst.CommandElements
+
                     # Names compare as the runtime compares its keys, ordinally ignoring case.
                     if (-not [System.Collections.Generic.HashSet[string]]::new([string[]] @($runNames), [System.StringComparer]::OrdinalIgnoreCase).Contains($registration.CommandName))
                     {
                         $reason = "The input text runs '$commandValue', not '$($registration.CommandName)'."
                     }
-                    # A lone dash that is an element of the command itself is completed as a parameter name, as a parameter token is.
-                    elseif (-not $registration.IsNative -and ($invocation.Element -is [System.Management.Automation.Language.CommandParameterAst] -or
-                            ($invocation.Element -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $invocation.Element.StringConstantType -eq 'BareWord' -and $invocation.Element.Extent.Text -eq '-' -and $invocation.Element.Parent -is [System.Management.Automation.Language.CommandAst])))
+                    elseif (-not $registration.IsNative -and $null -ne $element)
                     {
-                        $reason = "The cursor at position $($invocation.CursorPosition) is on a parameter name, where PowerShell calls no argument completer."
+                        # A lone dash that is an element of the command itself is completed as a parameter name, as a parameter
+                        # token is. '--' names no parameter, so the engine binds it as the argument of a parameter given none
+                        # just before it, and passes it to that parameter's completer.
+                        $isParameterName = $element -is [System.Management.Automation.Language.CommandParameterAst] -or
+                            ($element -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $element.StringConstantType -eq 'BareWord' -and $element.Extent.Text -eq '-' -and $element.Parent -is [System.Management.Automation.Language.CommandAst])
+
+                        if ($isParameterName -and $element.Extent.Text -eq '--')
+                        {
+                            $previous = $commandElements[$commandElements.IndexOf($element) - 1]
+
+                            if ($previous -is [System.Management.Automation.Language.CommandParameterAst] -and $null -eq $previous.Argument)
+                            {
+                                # The engine resolves the parameter as ResolveParameter does: its name, an alias, or a unique prefix.
+                                $previousName = try { (Get-Command -Name ([System.Management.Automation.WildcardPattern]::Escape($registration.CommandName)) -ErrorAction Stop).ResolveParameter($previous.ParameterName).Name } catch { $null }
+                                $isParameterName = $previousName -ne $registration.ParameterName
+                            }
+                        }
+
+                        if ($isParameterName)
+                        {
+                            $reason = "The cursor at position $($invocation.CursorPosition) is on a parameter name, where PowerShell calls no argument completer."
+                        }
+                        # '--' ends the parameters, and the engine calls no completer for the element after it ('-- a', '-Name -- b').
+                        elseif (@($commandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] -and $_.Extent.Text -eq '--' -and $_.Extent.EndOffset -le $element.Extent.StartOffset }).Count -gt 0)
+                        {
+                            $reason = "The cursor at position $($invocation.CursorPosition) is after '--', where PowerShell calls no argument completer."
+                        }
+                        # The engine takes a string whose value is a dash, spaces around it aside, for a parameter name being typed,
+                        # except as an item of an array.
+                        elseif ($element -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $element.Value.Trim() -eq '-' -and $element.Parent -isnot [System.Management.Automation.Language.ArrayLiteralAst])
+                        {
+                            $reason = "The cursor at position $($invocation.CursorPosition) is on '$($element.Extent.Text)', a lone dash, where PowerShell calls no argument completer."
+                        }
                     }
-                    else
+
+                    if ($null -eq $reason)
                     {
                         $loadMilliseconds = $null
                         $scriptBlock = $null
@@ -1117,10 +1151,10 @@ function Measure-Completer
 
                             # PowerShell 7.7 discards $null, a lone item whose base object is '' whatever its text, and an item
                             # that is not a CompletionResult and whose PSObject.ToString() is empty; it makes one match of every
-                            # other item, a collection included. An item whose text cannot be taken is none of these, so it counts
-                            # as a result, although the engine fails on it. The loop is the first of two commands in a pipeline, as
-                            # Invoke-CompleterMeasuredCall runs the call, so the error of such an item, caught here, is not added to
-                            # the caller's -ErrorVariable.
+                            # other item, a collection included. An item whose text cannot be taken is never a match, as every
+                            # engine fails the completion on it, so it is discarded too. The loop is the first of two commands in
+                            # a pipeline, as Invoke-CompleterMeasuredCall runs the call, so the error of such an item, caught here,
+                            # is not added to the caller's -ErrorVariable.
                             . {
                                 $isLoneItem = $call.Output.Count -eq 1
 
@@ -1136,7 +1170,7 @@ function Measure-Completer
                                         }
                                         catch
                                         {
-                                            $isDiscarded = $false
+                                            $isDiscarded = $true
                                         }
                                     }
 
@@ -3127,12 +3161,15 @@ function Add-RuntimeCompleterRegistration
 Throws when the text a generator printed may not run.
 
 .DESCRIPTION
-Parses the text once and runs four checks, in this order, before any of it
+Parses the text once and runs five checks, in this order, before any of it
 runs. The text is refused when it has parse errors; when it defines a function
 or filter named TabExpansion or TabExpansion2, scope-qualified or not; when it
-defines a function or filter with global:; and when it calls neither
+defines a function or filter with global:; when it calls neither
 Register-ArgumentCompleter nor Invoke-Expression (or iex) by those unqualified
-names. Definitions and calls are found anywhere in the text, nested ones
+names; and when it holds a break or continue whose label no loop or switch
+enclosing it in the text defines, or whose label is not a literal name, which
+would end or skip a loop outside the script without an error. Definitions,
+calls, and labeled statements are found anywhere in the text, nested ones
 included; a class constructor or method is not a function. The strict grammar
 is not applied. A text that passes returns without output.
 
@@ -3161,7 +3198,18 @@ function Assert-CompleterGeneratorScript
         throw "The output of the generator is not a PowerShell script: $($parseErrors.Count) parse errors, the first at line $($first.Extent.StartLineNumber), column $($first.Extent.StartColumnNumber): $($first.Message)"
     }
 
-    $definitions = @($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Parent -isnot [System.Management.Automation.Language.FunctionMemberAst] }, $true))
+    # One walk finds the definitions and the labeled break and continue statements, as each walk of a large
+    # script is the costly part of these checks.
+    $nodes = @(
+        $ast.FindAll({
+                param($node)
+
+                ($node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Parent -isnot [System.Management.Automation.Language.FunctionMemberAst]) -or
+                (($node -is [System.Management.Automation.Language.BreakStatementAst] -or $node -is [System.Management.Automation.Language.ContinueStatementAst]) -and $null -ne $node.Label)
+            }, $true)
+    )
+    $definitions = @($nodes | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] })
+    $jumps = @($nodes | Where-Object { $_ -isnot [System.Management.Automation.Language.FunctionDefinitionAst] })
 
     foreach ($definition in $definitions)
     {
@@ -3184,6 +3232,25 @@ function Assert-CompleterGeneratorScript
     if ($null -eq $call)
     {
         throw 'The output of the generator calls neither Register-ArgumentCompleter nor Invoke-Expression, so it registers no completer.'
+    }
+
+    foreach ($jump in $jumps)
+    {
+        # Labels match ignoring case, as the engine matches them.
+        $loop = $null
+        if ($jump.Label -is [System.Management.Automation.Language.StringConstantExpressionAst])
+        {
+            $loop = $jump.Parent
+            while ($null -ne $loop -and -not ($loop -is [System.Management.Automation.Language.LabeledStatementAst] -and $loop.Label -eq $jump.Label.Value))
+            {
+                $loop = $loop.Parent
+            }
+        }
+
+        if ($null -eq $loop)
+        {
+            throw "The output of the generator contains '$($jump.Extent.Text)', whose label no enclosing loop in the text defines, so it would end a loop outside the script."
+        }
     }
 }
 <#
