@@ -1123,18 +1123,28 @@ $records = @($output | Where-Object { $_ -is [CompleterActions.CompleterMeasurem
         }
 
         It 'counts <Count> results for <Name>, as many as the matches TabExpansion2 makes of its output' -TestCases @(
-            @{ Name = 'measurecount'; Count = 3; Completer = { param($wordToComplete, $commandAst, $cursorPosition) 'aa'; [System.Management.Automation.CompletionResult]::new('cc'); 5; $null } }
-            @{ Name = 'measurenested'; Count = 1; Completer = { param($wordToComplete, $commandAst, $cursorPosition) , @('n1', 'n2') } }
+            @{ Name = 'measurecount'; Count = 3; WritesNull = $true; Completer = { param($wordToComplete, $commandAst, $cursorPosition) 'aa'; [System.Management.Automation.CompletionResult]::new('cc'); 5; $null } }
+            @{ Name = 'measurenested'; Count = 1; WritesNull = $false; Completer = { param($wordToComplete, $commandAst, $cursorPosition) , @('n1', 'n2') } }
         ) {
-            param($Name, $Count, $Completer)
+            param($Name, $Count, $WritesNull, $Completer)
 
             $null = Register-Completer -CommandName $Name -Native -ScriptBlock $Completer
 
             $records = @(Measure-Completer -CommandName $Name -Native)
-            $engineMatches = @((TabExpansion2 -InputScript "$Name " -CursorColumn ($Name.Length + 1)).CompletionMatches)
 
             $records[0].ResultCount | Should -Be $Count
-            $engineMatches.Count | Should -Be $Count
+
+            # Before 7.7 the engine reads each item of a completer's output without a null check, so a $null item fails the whole completion.
+            if ($WritesNull -and [version]::new($PSVersionTable.PSVersion.Major, $PSVersionTable.PSVersion.Minor) -lt [version] '7.7')
+            {
+                $thrown = { TabExpansion2 -InputScript "$Name " -CursorColumn ($Name.Length + 1) } | Should -Throw -PassThru
+                $thrown.Exception.GetBaseException() | Should -BeOfType ([System.NullReferenceException])
+            }
+            else
+            {
+                $engineMatches = @((TabExpansion2 -InputScript "$Name " -CursorColumn ($Name.Length + 1)).CompletionMatches)
+                $engineMatches.Count | Should -Be $Count
+            }
         }
 
         It 'times a completer that sleeps 50 ms at 50 ms or more, as a double' {
