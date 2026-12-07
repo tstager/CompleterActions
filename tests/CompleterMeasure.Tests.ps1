@@ -185,7 +185,7 @@ BeforeAll {
             'catool', 'catool.exe', 'other', 'probetool', 'measurelazy', 'measurelazy2', 'measurethrow', 'measureunregister',
             'measurereregister', 'measurereplaced', 'measureremoved', 'measurediscovered', 'measurethrows', 'measureinner', 'measurestopself', 'measurestoppref',
             'measurestreams', 'measurecount', 'measuresleep', 'measurebreak', 'measurecontinue', 'measureerroraction',
-            'measurekelvin', $script:KelvinName, $script:FallbackKey
+            'measuretostring', 'measurekelvin', $script:KelvinName, $script:FallbackKey
         ) | ForEach-Object { @{ CommandName = $_; CompleterType = 'Native' } }
         @{ CommandName = 'catool'; ParameterName = 'Mode'; CompleterType = 'Parameter' }
         @{ CommandName = 'catool'; ParameterName = 'Name'; CompleterType = 'Parameter' }
@@ -1206,12 +1206,14 @@ $records = @($output | Where-Object { $_ -is [CompleterActions.CompleterMeasurem
             @{ Case = ",@('n1', 'n2')"; ResultCount = 1; DiscardedCount = 0; OlderEngineFailure = $null; Completer = { param($wordToComplete, $commandAst, $cursorPosition) , @('n1', 'n2') } }
             @{ Case = 'a completer that writes nothing'; ResultCount = 0; DiscardedCount = 0; OlderEngineFailure = $null; Completer = { param($wordToComplete, $commandAst, $cursorPosition) } }
             @{ Case = 'throw'; ResultCount = 0; DiscardedCount = 0; OlderEngineFailure = $null; Completer = { param($wordToComplete, $commandAst, $cursorPosition) throw 'boom' } }
+            @{ Case = "'aa' and `$null, then throw"; ResultCount = 0; DiscardedCount = 0; OlderEngineFailure = $null; Completer = { param($wordToComplete, $commandAst, $cursorPosition) 'aa'; $null; throw 'boom' } }
             # The engine's test for an empty item is that its PSObject.ToString() is empty, which neither "$item" nor
             # $item.ToString() matches for every item.
             @{ Case = "'zz' and a space"; ResultCount = 2; DiscardedCount = 0; OlderEngineFailure = $null; Completer = { param($wordToComplete, $commandAst, $cursorPosition) 'zz'; ' ' } }
             @{ Case = "'zz' and an empty array"; ResultCount = 1; DiscardedCount = 1; OlderEngineFailure = [System.ArgumentNullException]; Completer = { param($wordToComplete, $commandAst, $cursorPosition) 'zz'; , @() } }
             @{ Case = "'zz' and an object whose ToString() is empty"; ResultCount = 1; DiscardedCount = 1; OlderEngineFailure = [System.ArgumentNullException]; Completer = { param($wordToComplete, $commandAst, $cursorPosition) 'zz'; [System.Text.StringBuilder]::new() } }
             @{ Case = "'zz' and a string whose ToString script method returns ''"; ResultCount = 1; DiscardedCount = 1; OlderEngineFailure = [System.ArgumentNullException]; Completer = { param($wordToComplete, $commandAst, $cursorPosition) 'zz'; 'x' | Add-Member -MemberType ScriptMethod -Name ToString -Value { '' } -Force -PassThru } }
+            @{ Case = "'zz' and a CompletionResult whose ToString script method returns ''"; ResultCount = 2; DiscardedCount = 0; OlderEngineFailure = $null; Completer = { param($wordToComplete, $commandAst, $cursorPosition) 'zz'; [System.Management.Automation.CompletionResult]::new('cc') | Add-Member -MemberType ScriptMethod -Name ToString -Value { '' } -Force -PassThru } }
             @{ Case = "'zz' and a custom object with a property"; ResultCount = 2; DiscardedCount = 0; OlderEngineFailure = $null; Completer = { param($wordToComplete, $commandAst, $cursorPosition) 'zz'; [pscustomobject] @{ a = 1 } } }
         ) {
             param($Case, $ResultCount, $DiscardedCount, $OlderEngineFailure, $Completer)
