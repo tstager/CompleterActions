@@ -24,14 +24,22 @@ import; they are listed under Changed.
   name targets as for `Reset-Completer`. The command line is `-InputText`
   with `-CursorPosition`, or a default line per target, and it is turned
   into the word, command, cursor, and fake bound parameters the engine
-  passes. The completer is called directly, not through `TabExpansion2`,
-  under `$ErrorActionPreference` `Continue`, so an exception the engine
-  would swallow is on the record and a non-terminating error is counted.
+  passes; for a parameter target, the dash forms follow the engine: `--`
+  written as the argument of the target's own parameter (`-Name --`) is
+  measured, and a lone dash written as a string (`-Name "-"`) and an
+  element after `--` (`-- a`) are refused for that target. The completer is
+  called directly, not through `TabExpansion2`, under
+  `$ErrorActionPreference` `Continue`, so an exception the engine would
+  swallow is on the record and a non-terminating error is counted; the
+  completer's errors are left in `$Error`, and none reaches the caller's
+  error stream or `-ErrorVariable`.
   `ResultCount` is the number of output items PowerShell 7.7 turns into
-  matches, and `DiscardedCount` the number it discards: `$null`, and an
-  item that is not a `CompletionResult` and whose text is empty, on which
-  PowerShell 7.4 to 7.6 fail the whole completion, so Tab offers nothing
-  from that completer there. Both counts are the same on every engine.
+  matches, and `DiscardedCount` the number it discards: `$null`, a single
+  item whose base object is `''`, an item that is not a `CompletionResult`
+  and whose text is empty, on which PowerShell 7.4 to 7.6 fail the whole
+  completion, so Tab offers nothing from that completer there, and an item
+  whose `ToString()` throws, on which every engine fails the completion.
+  Both counts are the same on every engine.
   A `Pending` target is loaded first, and the load is timed apart from the
   call; a `Stale` or `Failed` target replaced outside the module is called
   through its live entry and reported `Conflicted`. A target that cannot be
@@ -45,10 +53,13 @@ import; they are listed under Changed.
   exit, blank output, more than 1 MiB of output, the 5-second deadline, or
   a process left holding its output. The printed text is refused before it
   runs when it does not parse, defines `TabExpansion` or `TabExpansion2`,
-  defines a `global:` function, or calls neither
-  `Register-ArgumentCompleter` nor `Invoke-Expression`. It then runs once
-  in a capture module where `Register-ArgumentCompleter` records the
-  registrations and where `Set-PSReadLineKeyHandler`,
+  defines a `global:` function, calls neither
+  `Register-ArgumentCompleter` nor `Invoke-Expression`, or holds a `break`
+  or `continue` whose label no loop around it in the text defines, which
+  would end a loop of the caller. It then runs once, under a read-only
+  `Stop` error preference, in a capture module where
+  `Register-ArgumentCompleter` records the registrations and where
+  `Set-PSReadLineKeyHandler`,
   `Remove-PSReadLineKeyHandler`, `Set-PSReadLineOption`, `Import-Module`,
   and `Set-Alias` or `New-Alias` with `-Scope Global` are not run, with a
   warning each. The native targets

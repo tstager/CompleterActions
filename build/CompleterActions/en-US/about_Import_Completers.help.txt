@@ -177,8 +177,13 @@ REGISTERING A TOOL'S OWN COMPLETION SCRIPT
        with standard error gives one warning.
     5. Refuses the printed text before any of it runs when it does not
        parse, defines a function named `TabExpansion` or `TabExpansion2`,
-       defines a `global:` function, or calls neither
-       `Register-ArgumentCompleter` nor `Invoke-Expression`.
+       defines a `global:` function, calls neither
+       `Register-ArgumentCompleter` nor `Invoke-Expression`, or holds a
+       `break` or `continue` whose label no loop or `switch` around it in
+       the text defines, or whose label is not a literal name
+       (`break $label`). Such a statement would leave the text, or the
+       completer at a later Tab press, and end or skip a loop of the caller
+       without an error.
     6. Runs the text once, as one script block dot-sourced in a new capture
        module, with the `Stop` error preference, so any error fails the
        call; the preference is read-only there, so a text that assigns
@@ -246,7 +251,11 @@ REGISTERING A TOOL'S OWN COMPLETION SCRIPT
       check of the printed text, and any program it starts, which is found
       by ordinary command lookup and runs without the output limit, the
       deadline, or closed standard input; the script `just` prints runs
-      `just` again this way and passes its output to `Invoke-Expression`
+      `just` again this way and passes its output to `Invoke-Expression`;
+      a labeled `break` or `continue` in such text that names a loop of the
+      caller leaves `Register-Completer` with no error and no output and
+      registers nothing (`break` ends the caller's loop, `continue` skips
+      the rest of its pass)
     - files, the registry, the network, processes, and environment
       variables, apart from the restore after a failed run
     - whatever the completer does at each tab press later: the completers
@@ -1231,14 +1240,22 @@ MEASURING A COMPLETER WITH MEASURE-COMPLETER
     `ResultCount` is the number of items the completer wrote that
     PowerShell 7.7 turns into matches, an item that is itself a collection
     counting once. `DiscardedCount` is the number of items PowerShell 7.7
-    discards: `$null`, and an item that is not a `CompletionResult` and
-    whose text is empty, such as `''` or an empty array. Both counts are the
-    same on every engine. A `DiscardedCount` above 0 means the completer
-    writes `$null` or empty items, which PowerShell 7.7 ignores and
-    PowerShell 7.4 to 7.6 fail on, so on those engines pressing Tab offers
-    nothing from that completer. When every item is discarded, PowerShell
-    7.7 falls back as it does for a completer that writes nothing, for
-    example to file names, unless the only item is `$null` or `''`.
+    discards: `$null`; when the completer writes a single item, an item
+    whose base object is `''`, whatever its text; an item that is not a
+    `CompletionResult` and whose text is empty, such as `''` or an empty
+    array; and an item whose text cannot be taken because its `ToString()`
+    throws, on which every engine fails the completion, so it is never a
+    match. Both counts are the same on every engine. A `DiscardedCount`
+    above 0 means the completer writes items PowerShell 7.7 ignores and
+    PowerShell 7.4 to 7.6 fail on: those engines fail on a `$null` or an
+    empty item, so pressing Tab offers nothing from that completer. The one
+    exception is a single item whose base object is `''` but whose text is
+    not empty, which PowerShell 7.4 to 7.6 complete with its text; the
+    counts follow 7.7. When every item is discarded, PowerShell 7.7 falls
+    back as it does for a completer that writes nothing, for example to
+    file names, unless the completer writes a single `$null` or a single
+    item whose base object is `''`, which 7.7 takes as completed with no
+    results.
 
     The two run the completer differently. `Test-CompleterRegistration` goes
     through `TabExpansion2`, as a Tab press does, so it sees what the engine
@@ -1261,6 +1278,17 @@ MEASURING A COMPLETER WITH MEASURE-COMPLETER
             -InputText 'Invoke-Build -Task bu -File ./x.build.ps1' `
             -CursorPosition 21
 
+    A line where the engine calls no completer is refused. For a parameter
+    target that includes three dash forms, each refused for that target
+    only: a cursor on a parameter name, `--` and a lone `-` element of the
+    command included; a cursor on a lone dash written as a string, quoted
+    (`"-"`), escaped (`` `- ``), or attached (`-Name:-`); and a cursor on an
+    element after `--`, which ends the parameters (`-- a`, `-Name -- b`).
+    `--` written as the argument of the target's own parameter, directly
+    after it (`-Name --`) or attached to it (`-Name:--`), is the word the
+    engine passes, and it is measured; after another parameter
+    (`-Other --`) it is refused.
+
     The record carries the state before the call. Measuring a `Pending`
     target loads its script, as the first Tab press would, and reports the
     load in `LoadMilliseconds`, apart from the call in
@@ -1275,7 +1303,9 @@ MEASURING A COMPLETER WITH MEASURE-COMPLETER
     Under a global `Stop` preference the engine returns no matches from
     such a completer, so a completer that writes an error can measure well
     and still complete nothing at the prompt. No error of the completer
-    reaches the caller's error stream; `-Verbose` writes each one.
+    reaches the caller's error stream or `-ErrorVariable`; `-Verbose`
+    writes each one. The errors the completer raises, and those raised
+    while an item's text is taken, are added to `$Error` and left there.
 
     `Measure-Completer` writes neither the runtime completer table nor the
     managed state, apart from the lazy load it triggers, and never touches
