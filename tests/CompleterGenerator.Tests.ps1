@@ -672,11 +672,58 @@ Describe 'Generator runner' {
             @{ Case = 'loop labeled Outer holds continue outer in a nested loop, as labels match ignoring case'; Text = ":Outer foreach (`$x in 1, 2) { foreach (`$y in 1) { continue outer } }`nRegister-ArgumentCompleter -Native -CommandName cagen -ScriptBlock { 'x' }" }
             @{ Case = 'switch labeled pick holds break ''pick'''; Text = ":pick switch (1, 2) { default { break 'pick' } }`nRegister-ArgumentCompleter -Native -CommandName cagen -ScriptBlock { 'x' }" }
             @{ Case = 'completer holds an unlabeled break and continue'; Text = "Register-ArgumentCompleter -Native -CommandName cagen -ScriptBlock { switch (1) { 1 { 'x'; break } }; foreach (`$y in 1) { continue } }`nbreak" }
+            @{ Case = 'switch labeled outer holds break outer in a clause condition'; Text = ":outer switch (1) { { `$(break outer) } { } }`nRegister-ArgumentCompleter -Native -CommandName cagen -ScriptBlock { 'x' }" }
+            @{ Case = 'loop labeled outer defines and calls a function that holds break outer'; Text = ":outer foreach (`$x in 1) { function f { break outer }; f }`nRegister-ArgumentCompleter -Native -CommandName cagen -ScriptBlock { 'x' }" }
+            @{ Case = 'loop labeled outer holds break outer in a ForEach-Object block'; Text = ":outer foreach (`$x in 1) { 1 | ForEach-Object { break outer } }`nRegister-ArgumentCompleter -Native -CommandName cagen -ScriptBlock { 'x' }" }
         ) {
             $call = Invoke-TestCall -ScriptBlock { Assert-TestGeneratorScript -Text $Text }
 
             $call.Message | Should -BeNullOrEmpty
             $call.Output | Should -BeNullOrEmpty
+        }
+
+        It 'refuses break outer in the <Where> of a statement labeled outer, where the engine does not take it, so it ends the caller''s loop' -TestCases @(
+            @{ Where = 'collection of a foreach loop'; Statement = ':outer foreach ($x in $(break outer)) { }' }
+            @{ Where = 'condition of a switch'; Statement = ':outer switch ($(break outer)) { default { } }' }
+            @{ Where = 'initializer of a for loop'; Statement = ':outer for ($i = $(break outer); $false; ) { }' }
+            @{ Where = 'condition of a for loop'; Statement = ':outer for ($i = 0; $(break outer); ) { }' }
+            @{ Where = 'iterator of a for loop'; Statement = ':outer for ($i = 0; $i -lt 1; $i = $(break outer)) { }' }
+            @{ Where = 'condition of a while loop'; Statement = ':outer while ($(break outer)) { }' }
+            @{ Where = 'condition of a do-while loop'; Statement = ':outer do { } while ($(break outer))' }
+            @{ Where = 'condition of a do-until loop'; Statement = ':outer do { } until ($(break outer))' }
+        ) {
+            $call = Invoke-TestCall -ScriptBlock { Assert-TestGeneratorScript -Text "Register-ArgumentCompleter -Native -CommandName cagen -ScriptBlock { 'x' }`n$Statement" }
+
+            $call.Output | Should -BeNullOrEmpty
+            $call.Message | Should -BeExactly "The output of the generator contains 'break outer', whose label no enclosing loop in the text defines, so it would end a loop outside the script."
+
+            $finished = 0
+            :outer foreach ($pass in 1, 2)
+            {
+                . ([scriptblock]::Create($Statement))
+                $finished++
+            }
+
+            $finished | Should -Be 0 -Because 'the jump leaves the statement of the text and ends the caller''s loop'
+        }
+
+        It 'refuses a label that equals the loop''s only ignoring case by culture, as the engine compares labels ordinally' {
+            # The Kelvin sign (U+212A) equals the letter k under the invariant culture, not ordinally ignoring case.
+            $statement = ":$([char] 0x212A)ey foreach (`$x in 1) { break key }"
+
+            $call = Invoke-TestCall -ScriptBlock { Assert-TestGeneratorScript -Text "Register-ArgumentCompleter -Native -CommandName cagen -ScriptBlock { 'x' }`n$statement" }
+
+            $call.Output | Should -BeNullOrEmpty
+            $call.Message | Should -BeExactly "The output of the generator contains 'break key', whose label no enclosing loop in the text defines, so it would end a loop outside the script."
+
+            $finished = 0
+            :key foreach ($pass in 1, 2)
+            {
+                . ([scriptblock]::Create($statement))
+                $finished++
+            }
+
+            $finished | Should -Be 0 -Because 'the loop of the text does not take the jump, which ends the caller''s loop'
         }
 
         It 'gives the calls-neither text for a text that also holds break outer' {
