@@ -445,15 +445,18 @@ function Measure-Completer
                                 Write-Verbose -Message "'$($registration.RuntimeKey)' wrote an error: $errorRecord"
                             }
 
-                            # PowerShell 7.7 discards $null and an item that is not a CompletionResult and whose PSObject.ToString()
-                            # is empty; it makes one match of every other item, a collection included. An item whose text cannot be
-                            # taken is not empty, so it counts as a result. The loop is the first of two commands in a pipeline, as
+                            # PowerShell 7.7 discards $null, a lone item whose base object is '' whatever its text, and an item
+                            # that is not a CompletionResult and whose PSObject.ToString() is empty; it makes one match of every
+                            # other item, a collection included. An item whose text cannot be taken is none of these, so it counts
+                            # as a result, although the engine fails on it. The loop is the first of two commands in a pipeline, as
                             # Invoke-CompleterMeasuredCall runs the call, so the error of such an item, caught here, is not added to
                             # the caller's -ErrorVariable.
                             . {
+                                $isLoneItem = $call.Output.Count -eq 1
+
                                 foreach ($item in $call.Output)
                                 {
-                                    $isDiscarded = $null -eq $item
+                                    $isDiscarded = $null -eq $item -or ($isLoneItem -and [object]::Equals($item.psobject.BaseObject, ''))
 
                                     if (-not $isDiscarded -and $item -isnot [System.Management.Automation.CompletionResult])
                                     {

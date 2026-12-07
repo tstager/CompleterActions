@@ -1251,6 +1251,24 @@ $records = @($output | Where-Object { $_ -is [CompleterActions.CompleterMeasurem
             }
         }
 
+        It 'counts a lone item whose base object is '''' as discarded whatever its text, as PowerShell 7.7 makes no match of it' {
+            $null = Register-Completer -CommandName 'measurecount' -Native -ScriptBlock {
+                param($wordToComplete, $commandAst, $cursorPosition)
+
+                '' | Add-Member -MemberType ScriptMethod -Name ToString -Value { 'x' } -Force -PassThru
+            }
+
+            $records = @(Measure-Completer -CommandName 'measurecount' -Native)
+
+            $records.Count | Should -Be 1
+            $records[0].ResultCount | Should -Be 0
+            $records[0].DiscardedCount | Should -Be 1
+
+            # PowerShell 7.7 takes a lone '' as no results, without a fallback; PowerShell 7.4 to 7.6 make a match of its text.
+            $expectedText = if ([version]::new($PSVersionTable.PSVersion.Major, $PSVersionTable.PSVersion.Minor) -lt [version] '7.7') { 'x' } else { '' }
+            (@((TabExpansion2 -InputScript 'measurecount ' -CursorColumn 13).CompletionMatches | ForEach-Object CompletionText) -join '|') | Should -BeExactly $expectedText
+        }
+
         It 'times a completer that sleeps 50 ms at 50 ms or more, as a double' {
             $null = Register-Completer -CommandName 'measuresleep' -Native -ScriptBlock {
                 param($wordToComplete, $commandAst, $cursorPosition)
