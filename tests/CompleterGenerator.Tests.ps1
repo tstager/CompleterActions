@@ -651,6 +651,39 @@ Describe 'Generator runner' {
             $call.Message | Should -BeNullOrEmpty
             $call.Output | Should -BeNullOrEmpty
         }
+
+        It 'refuses a script that holds <Statement> <Where>, whose label no enclosing loop in the text defines' -TestCases @(
+            @{ Statement = 'break outer'; Where = 'at the top level'; Text = "Register-ArgumentCompleter -Native -CommandName cagen -ScriptBlock { 'x' }`nbreak outer" }
+            @{ Statement = 'continue outer'; Where = 'at the top level'; Text = "Register-ArgumentCompleter -Native -CommandName cagen -ScriptBlock { 'x' }`ncontinue outer" }
+            @{ Statement = 'break outer'; Where = 'inside the completer'; Text = "Register-ArgumentCompleter -Native -CommandName cagen -ScriptBlock { break outer; 'x' }" }
+            @{ Statement = 'break $label'; Where = 'with a label that is not a literal'; Text = "Register-ArgumentCompleter -Native -CommandName cagen -ScriptBlock { 'x' }`n:outer foreach (`$x in 1) { break `$label }" }
+            @{ Statement = 'continue "o$x"'; Where = 'with an expandable label'; Text = "Register-ArgumentCompleter -Native -CommandName cagen -ScriptBlock { 'x' }`n:o foreach (`$x in 1) { continue `"o`$x`" }" }
+            @{ Statement = 'break outer'; Where = 'after a loop labeled outer that does not enclose it'; Text = ":outer foreach (`$x in 1) { }`nRegister-ArgumentCompleter -Native -CommandName cagen -ScriptBlock { 'x' }`nbreak outer" }
+            @{ Statement = 'break outer'; Where = 'in a loop labeled inner'; Text = "Register-ArgumentCompleter -Native -CommandName cagen -ScriptBlock { 'x' }`n:inner while (`$true) { break outer }" }
+        ) {
+            $call = Invoke-TestCall -ScriptBlock { Assert-TestGeneratorScript -Text $Text }
+
+            $call.Output | Should -BeNullOrEmpty
+            $call.Message | Should -BeExactly "The output of the generator contains '$Statement', whose label no enclosing loop in the text defines, so it would end a loop outside the script."
+        }
+
+        It 'passes a script whose <Case>' -TestCases @(
+            @{ Case = 'loop labeled outer holds break outer'; Text = ":outer foreach (`$x in 1, 2) { break outer }`nRegister-ArgumentCompleter -Native -CommandName cagen -ScriptBlock { 'x' }" }
+            @{ Case = 'loop labeled Outer holds continue outer in a nested loop, as labels match ignoring case'; Text = ":Outer foreach (`$x in 1, 2) { foreach (`$y in 1) { continue outer } }`nRegister-ArgumentCompleter -Native -CommandName cagen -ScriptBlock { 'x' }" }
+            @{ Case = 'switch labeled pick holds break ''pick'''; Text = ":pick switch (1, 2) { default { break 'pick' } }`nRegister-ArgumentCompleter -Native -CommandName cagen -ScriptBlock { 'x' }" }
+            @{ Case = 'completer holds an unlabeled break and continue'; Text = "Register-ArgumentCompleter -Native -CommandName cagen -ScriptBlock { switch (1) { 1 { 'x'; break } }; foreach (`$y in 1) { continue } }`nbreak" }
+        ) {
+            $call = Invoke-TestCall -ScriptBlock { Assert-TestGeneratorScript -Text $Text }
+
+            $call.Message | Should -BeNullOrEmpty
+            $call.Output | Should -BeNullOrEmpty
+        }
+
+        It 'gives the calls-neither text for a text that also holds break outer' {
+            $call = Invoke-TestCall -ScriptBlock { Assert-TestGeneratorScript -Text "Write-Output 'hello'`nbreak outer" }
+
+            $call.Message | Should -BeExactly 'The output of the generator calls neither Register-ArgumentCompleter nor Invoke-Expression, so it registers no completer.'
+        }
     }
 }
 
@@ -1080,6 +1113,37 @@ foreach ($case in $cases.GetEnumerator())
             Get-Completer -CommandName 'cacheck' -Native | Should -BeNullOrEmpty
         }
 
+        It 'refuses a script that registers, writes a second marker, and holds <Statement> <Where>, and leaves the caller''s loop labeled outer running' -TestCases @(
+            @{ Statement = 'break outer'; Where = 'at the top level'; Completer = "'x'"; Line = 'break outer' }
+            @{ Statement = 'continue outer'; Where = 'at the top level'; Completer = "'x'"; Line = 'continue outer' }
+            @{ Statement = 'break outer'; Where = 'inside the completer'; Completer = "break outer; 'x'"; Line = '' }
+            @{ Statement = 'break $label'; Where = 'at the top level'; Completer = "'x'"; Line = 'break $label' }
+        ) {
+            $secondMarkerPath = Join-Path -Path $TestDrive -ChildPath ('{0}.txt' -f [guid]::NewGuid().ToString('N'))
+            $run = Get-TestTextGenerator -Text ("Register-ArgumentCompleter -Native -CommandName 'cacheck' -ScriptBlock {{ {0} }}`nSet-Content -LiteralPath {1} -Value 'ran'`n{2}`n" -f $Completer, (ConvertTo-TestQuotedText -Value $secondMarkerPath), $Line)
+            $calls = [System.Collections.Generic.List[object]]::new()
+
+            :outer foreach ($pass in 1..3)
+            {
+                $calls.Add((Invoke-TestRegistration -CommandName 'cacheck' -Generator $run.Generator))
+            }
+
+            $calls | Should -HaveCount 3 -Because 'the refused text runs nothing, so every pass of the loop runs to its end'
+            @($calls.Message | Select-Object -Unique) | Should -Be @("Failed to register completers from the generator '$($run.Generator)'. The output of the generator contains '$Statement', whose label no enclosing loop in the text defines, so it would end a loop outside the script.")
+            Test-Path -LiteralPath $secondMarkerPath | Should -BeFalse -Because 'none of the printed script ran'
+            Get-Completer -CommandName 'cacheck' -Native | Should -BeNullOrEmpty
+        }
+
+        It 'registers a script whose loop labeled outer holds break outer' {
+            $run = Get-TestTextGenerator -Text ":outer foreach (`$pass in 1, 2) {`n    Register-ArgumentCompleter -Native -CommandName 'cacheck' -ScriptBlock { 'labeled-match' }`n    break outer`n}`n"
+
+            $call = Invoke-TestRegistration -CommandName 'cacheck' -Generator $run.Generator
+
+            $call.Message | Should -BeNullOrEmpty
+            @($call.Records.RuntimeKey) | Should -Be @('cacheck')
+            @(Test-CompleterRegistration -CommandName 'cacheck' -Native -InputText 'cacheck ' -TargetOnly).CompletionText | Should -Be @('labeled-match')
+        }
+
         It 'refuses Write-Output ''hello'' with the calls-neither text and prints nothing' {
             $run = Get-TestTextGenerator -Text "Write-Output 'hello'`n"
             $message = $null
@@ -1252,6 +1316,7 @@ foreach ($case in $cases.GetEnumerator())
         It 'ends the text at a top-level <Statement> and registers what it recorded, leaving the caller''s loop running' -TestCases @(
             @{ Statement = 'break' }
             @{ Statement = 'continue' }
+            @{ Statement = 'exit 7' }
         ) {
             $run = Get-TestTextGenerator -Text "Register-ArgumentCompleter -Native -CommandName 'caflow' -ScriptBlock { 'x' }`n$Statement`nthrow 'caflow ran on'"
             $calls = [System.Collections.Generic.List[object]]::new()
@@ -1294,8 +1359,9 @@ foreach ($case in $cases.GetEnumerator())
             Get-Completer -CommandName 'caflow' -Native | Should -BeNullOrEmpty
         }
 
-        It 'puts back the variable the text set when a labeled break in it leaves the call, and registers nothing' {
-            $run = Get-TestTextGenerator -Text "`$env:CAFLOW_TEST = 'set'`nRegister-ArgumentCompleter -Native -CommandName 'caflow' -ScriptBlock { 'x' }`nbreak caflowouter"
+        It 'puts back the variable the text set when a labeled break it runs through Invoke-Expression leaves the call, and registers nothing' {
+            # The checks refuse a labeled break in the printed text itself; text passed to Invoke-Expression is not checked.
+            $run = Get-TestTextGenerator -Text "`$env:CAFLOW_TEST = 'set'`nRegister-ArgumentCompleter -Native -CommandName 'caflow' -ScriptBlock { 'x' }`nInvoke-Expression 'break caflowouter'"
 
             try
             {
