@@ -621,3 +621,872 @@ Describe 'Generator runner' {
         }
     }
 }
+
+Describe 'Register-Completer -FromGenerator' {
+    BeforeAll {
+        $script:ShapeFixturePath = Join-Path -Path $PSScriptRoot -ChildPath 'Fixtures/Generator/Write-CompletionScript.ps1'
+        $script:GeneratorNames = @(
+            'cagen', 'cacheck', 'cafail', 'caerror', 'catabtime', 'catabtimeinner', 'caexport',
+            'clapdemo', 'clapdemo2', 'cobrademo', 'justdemo', 'typerdemo', 'cademo', 'cademo2', 'cademo3'
+        )
+
+        # Importing PSReadLine defines a global function, so it is imported before any snapshot is taken.
+        Import-Module -Name 'PSReadLine' -ErrorAction SilentlyContinue
+
+        # Returns the generator string that runs the shape fixture in the & form, the '<path> <arguments>'
+        # its messages show, and the path of the marker it writes.
+        function Get-TestShapeGenerator
+        {
+            param(
+                [Parameter(Mandatory)]
+                [string] $Shape
+            )
+
+            $markerPath = Join-Path -Path $TestDrive -ChildPath ('{0}.json' -f [guid]::NewGuid().ToString('N'))
+
+            [pscustomobject] @{
+                Generator   = '& {0} -NoProfile -File {1} {2} {3}' -f (ConvertTo-TestQuotedText -Value $script:PwshPath), (ConvertTo-TestQuotedText -Value $script:ShapeFixturePath), $Shape, (ConvertTo-TestQuotedText -Value $markerPath)
+                CommandLine = '{0} -NoProfile -File {1} {2} {3}' -f $script:PwshPath, $script:ShapeFixturePath, $Shape, $markerPath
+                MarkerPath  = $markerPath
+            }
+        }
+
+        # Returns the generator of a run of the fake generator that prints the text.
+        function Get-TestTextGenerator
+        {
+            param(
+                [Parameter(Mandatory)]
+                [string] $Text
+            )
+
+            Write-TestGenerator -StandardOutput ([System.Text.Encoding]::UTF8.GetBytes($Text))
+        }
+
+        # Runs Register-Completer -FromGenerator with -PassThru and -Verbose and returns its records, the
+        # messages of its warnings and of its verbose lines other than the ShouldProcess one, and the
+        # message of the error that stopped it, or $null.
+        function Invoke-TestRegistration
+        {
+            param(
+                [Parameter(Mandatory)]
+                [string[]] $CommandName,
+
+                [Parameter(Mandatory)]
+                [AllowEmptyString()]
+                [string] $Generator,
+
+                [Parameter()]
+                [switch] $Force
+            )
+
+            $records = [System.Collections.Generic.List[object]]::new()
+            $warnings = [System.Collections.Generic.List[string]]::new()
+            $verbose = [System.Collections.Generic.List[string]]::new()
+            $message = $null
+
+            try
+            {
+                Register-Completer -CommandName $CommandName -FromGenerator $Generator -Force:$Force -PassThru -Verbose 4>&1 3>&1 | ForEach-Object -Process {
+                    if ($_ -is [System.Management.Automation.WarningRecord])
+                    {
+                        $warnings.Add($_.Message)
+                    }
+                    elseif ($_ -is [System.Management.Automation.VerboseRecord])
+                    {
+                        if ($_.Message -notlike 'Performing the operation *')
+                        {
+                            $verbose.Add($_.Message)
+                        }
+                    }
+                    else
+                    {
+                        $records.Add($_)
+                    }
+                }
+            }
+            catch
+            {
+                $message = $_.Exception.Message
+            }
+
+            [pscustomobject] @{
+                Records  = $records.ToArray()
+                Warnings = $warnings.ToArray()
+                Verbose  = $verbose.ToArray()
+                Message  = $message
+            }
+        }
+
+        function Get-TestRuntimeBlock
+        {
+            param(
+                [Parameter(Mandatory)]
+                [string] $Name
+            )
+
+            InModuleScope -ModuleName 'CompleterActions' -Parameters @{ Name = $Name } -ScriptBlock {
+                param($Name)
+
+                (Find-RuntimeCompleterRegistration -CommandName $Name -Native).ScriptBlock
+            }
+        }
+
+        # Removes the live native entry of every name the tests use, which outlives an import of the module.
+        function Invoke-TestNativeEntryCleanup
+        {
+            InModuleScope -ModuleName 'CompleterActions' -Parameters @{ Names = $script:GeneratorNames } -ScriptBlock {
+                param($Names)
+
+                foreach ($name in $Names)
+                {
+                    $null = Remove-RuntimeCompleterRegistration -CommandName $name -Native
+                }
+            }
+        }
+
+        function Get-TestGlobalCommandSnapshot
+        {
+            @(Get-ChildItem -LiteralPath 'Function:\', 'Alias:\' | ForEach-Object -MemberName PSPath | Sort-Object)
+        }
+
+        function Get-TestModuleFunctionSnapshot
+        {
+            @(& (Get-Module -Name 'CompleterActions') { Get-ChildItem -LiteralPath 'Function:\' | ForEach-Object -MemberName Name } | Sort-Object)
+        }
+
+        function Get-TestPSReadLineSnapshot
+        {
+            [pscustomobject] @{
+                KeyHandlers = @(Get-PSReadLineKeyHandler -Bound -Unbound | ForEach-Object -Process { '{0}={1}' -f $_.Key, $_.Function })
+                Options     = Get-PSReadLineOption | Format-List -Property * | Out-String
+            }
+        }
+    }
+
+    BeforeEach {
+        Remove-Module -Name 'CompleterActions' -Force -ErrorAction SilentlyContinue
+        Import-Module -Name $script:ManifestPath -Force | Out-Null
+        Invoke-TestNativeEntryCleanup
+
+        $script:GlobalCommandsBefore = Get-TestGlobalCommandSnapshot
+        $script:ModuleFunctionsBefore = Get-TestModuleFunctionSnapshot
+    }
+
+    AfterEach {
+        $globalCommandsAfter = Get-TestGlobalCommandSnapshot
+        $moduleFunctionsAfter = Get-TestModuleFunctionSnapshot
+        Invoke-TestNativeEntryCleanup
+
+        $globalCommandsAfter | Should -Be $script:GlobalCommandsBefore -Because 'a generator adds no global function or alias'
+        $moduleFunctionsAfter | Should -Be $script:ModuleFunctionsBefore -Because 'a generator leaves the functions of CompleterActions as they were'
+    }
+
+    Context 'Binding and the generator string' {
+        It 'declares the Generator set with a mandatory -CommandName that is not bound from the pipeline, and keeps CommandParameter the default' {
+            $command = Get-Command -Name 'Register-Completer'
+            $generatorSet = $command.ParameterSets | Where-Object -Property Name -EQ -Value 'Generator'
+            $commandName = $generatorSet.Parameters | Where-Object -Property Name -EQ -Value 'CommandName'
+            $fromGenerator = $generatorSet.Parameters | Where-Object -Property Name -EQ -Value 'FromGenerator'
+            $commonParameters = [System.Management.Automation.PSCmdlet]::CommonParameters + [System.Management.Automation.PSCmdlet]::OptionalCommonParameters
+
+            $command.DefaultParameterSet | Should -Be 'CommandParameter'
+            @($generatorSet.Parameters.Name | Where-Object -FilterScript { $_ -notin $commonParameters } | Sort-Object) | Should -Be @('CommandName', 'Force', 'FromGenerator', 'PassThru')
+            $commandName.IsMandatory | Should -BeTrue
+            $commandName.ValueFromPipeline | Should -BeFalse
+            $commandName.ValueFromPipelineByPropertyName | Should -BeFalse
+            $fromGenerator.IsMandatory | Should -BeTrue
+            $fromGenerator.ParameterType | Should -Be ([string])
+            @($command.Parameters['FromGenerator'].ParameterSets.Keys) | Should -Be @('Generator')
+        }
+
+        It 'refuses -FromGenerator alone, with each parameter the Generator set excludes, and under a piped object, in a child process' {
+            $probePath = Join-Path -Path $TestDrive -ChildPath 'binding.ps1'
+            Set-Content -LiteralPath $probePath -Encoding utf8 -Value (@'
+Import-Module -Name {Manifest}
+$cases = [ordered] @{
+    Alone       = { Register-Completer -FromGenerator 'g' }
+    Native      = { Register-Completer -CommandName 'x' -FromGenerator 'g' -Native }
+    Parameter   = { Register-Completer -CommandName 'x' -FromGenerator 'g' -ParameterName 'p' }
+    ScriptBlock = { Register-Completer -CommandName 'x' -FromGenerator 'g' -ScriptBlock { } }
+    Path        = { Register-Completer -CommandName 'x' -FromGenerator 'g' -Path 'x.ps1' }
+    LiteralPath = { Register-Completer -CommandName 'x' -FromGenerator 'g' -LiteralPath 'x.ps1' }
+    Lazy        = { Register-Completer -CommandName 'x' -FromGenerator 'g' -Lazy }
+    Trusted     = { Register-Completer -CommandName 'x' -FromGenerator 'g' -Trusted }
+    InputObject = { Register-Completer -CommandName 'x' -FromGenerator 'g' -InputObject ([pscustomobject] @{ CommandName = 'x'; Native = $true }) }
+    Piped       = { [pscustomobject] @{ CommandName = 'x'; Native = $true } | Register-Completer -FromGenerator 'g' }
+}
+foreach ($case in $cases.GetEnumerator())
+{
+    try
+    {
+        & $case.Value
+        '{0}=bound' -f $case.Key
+    }
+    catch
+    {
+        '{0}={1}' -f $case.Key, $_.FullyQualifiedErrorId
+    }
+}
+'@).Replace('{Manifest}', (ConvertTo-TestQuotedText -Value $script:ManifestPath))
+
+            $output = @(& $script:PwshPath -NoProfile -NonInteractive -File $probePath 2>&1 | ForEach-Object -Process { "$_" })
+
+            $output | Should -Be @(
+                'Alone=MissingMandatoryParameter,Register-Completer'
+                'Native=AmbiguousParameterSet,Register-Completer'
+                'Parameter=AmbiguousParameterSet,Register-Completer'
+                'ScriptBlock=AmbiguousParameterSet,Register-Completer'
+                'Path=AmbiguousParameterSet,Register-Completer'
+                'LiteralPath=AmbiguousParameterSet,Register-Completer'
+                'Lazy=AmbiguousParameterSet,Register-Completer'
+                'Trusted=AmbiguousParameterSet,Register-Completer'
+                'InputObject=AmbiguousParameterSet,Register-Completer'
+                'Piped=MissingMandatoryParameter,Register-Completer'
+            )
+        }
+
+        It 'runs the program with the arguments of the generator string as written' {
+            $run = Write-TestGenerator -StandardOutput $script:ValidScriptBytes -ArgumentText 'completions powershell completion -s powershell --shell=pwsh "a b" ''c d'' --flag="a b" 5 1kb'
+
+            $call = Invoke-TestRegistration -CommandName 'cagen' -Generator $run.Generator
+            $marker = Get-Content -LiteralPath $run.MarkerPath -Raw | ConvertFrom-Json
+
+            $call.Message | Should -BeNullOrEmpty
+            @($call.Records.RuntimeKey) | Should -Be @('cagen')
+            ConvertTo-Json -InputObject @($marker.Arguments) -Compress | Should -BeExactly (ConvertTo-Json -InputObject @('completions', 'powershell', 'completion', '-s', 'powershell', '--shell=pwsh', 'a b', 'c d', '--flag=a b', '5', '1kb') -Compress)
+        }
+
+        It 'refuses <Case> with the rule and its reason, and runs nothing' -TestCases @(
+            @{ Case = 'an empty string'; Format = ''; Reason = 'The string is empty.' }
+            @{ Case = 'more than one statement'; Format = '{0}; Write-Output b'; Reason = '* holds more than one statement.' }
+            @{ Case = 'a pipeline'; Format = '{0} | Out-Null'; Reason = '* is a pipeline.' }
+            @{ Case = 'a redirection'; Format = '{0} > out.txt'; Reason = '''> out.txt'' is a redirection.' }
+            @{ Case = 'the dot operator'; Format = '. {1}'; Reason = '* uses the dot operator.' }
+            @{ Case = 'a trailing &'; Format = '{0} &'; Reason = '* ends with &, which would run it as a background job.' }
+            @{ Case = 'the stop-parsing token'; Format = '{0} --% a b'; Reason = '''--%'' is the stop-parsing token.' }
+            @{ Case = 'a variable'; Format = '{0} $env:X'; Reason = '''$env:X'' is a variable.' }
+            @{ Case = 'an expandable string'; Format = '{0} "a$x"'; Reason = '''"a$x"'' is an expandable string.' }
+            @{ Case = 'an array'; Format = '{0} @(1)'; Reason = '''@(1)'' is an array.' }
+            @{ Case = 'an attached argument'; Format = '{0} -s:powershell'; Reason = '''-s:powershell'' is a parameter with an attached argument.' }
+            @{ Case = 'a quoted program path without &'; Format = '{1}'; Reason = '* does not parse: *' }
+        ) {
+            $run = Write-TestGenerator -StandardOutput $script:ValidScriptBytes
+            $generator = $Format -f $run.Generator, $run.Generator.Substring(2)
+
+            $call = Invoke-TestRegistration -CommandName 'cagen' -Generator $generator
+
+            $call.Message | Should -BeLike ([WildcardPattern]::Escape("Failed to register completers from the generator '$generator'. $script:Rule ") + $Reason)
+            $call.Records | Should -BeNullOrEmpty
+            Test-Path -LiteralPath $run.MarkerPath | Should -BeFalse
+            Get-Completer -CommandName 'cagen' -Native | Should -BeNullOrEmpty
+        }
+    }
+
+    Context 'Running the generator' {
+        It 'registers nothing when the generator <Case>' -TestCases @(
+            @{ Case = 'exits with code 1 after printing a script'; Output = 'valid'; ErrorText = "first`nsecond`n"; ExitCode = 1; SleepSeconds = 0; HoldOutput = $false; Reason = 'exited with code 1. It wrote: first / second' }
+            @{ Case = 'prints only blank text'; Output = 'blank'; ErrorText = ''; ExitCode = 0; SleepSeconds = 0; HoldOutput = $false; Reason = 'wrote no script to standard output.' }
+            @{ Case = 'prints 1048577 bytes'; Output = 'over'; ErrorText = ''; ExitCode = 0; SleepSeconds = 0; HoldOutput = $false; Reason = 'wrote more than 1048576 bytes to standard output, the limit for a generator.' }
+            @{ Case = 'prints a script and is still running at the 5-second deadline'; Output = 'valid'; ErrorText = ''; ExitCode = 0; SleepSeconds = 10; HoldOutput = $false; Reason = 'did not exit within 5 seconds and was stopped.' }
+            @{ Case = 'prints a script and leaves a child holding standard output'; Output = 'valid'; ErrorText = ''; ExitCode = 0; SleepSeconds = 0; HoldOutput = $true; Reason = 'exited but left a process holding its output.' }
+        ) {
+            $text = switch ($Output)
+            {
+                'valid' { $script:ValidScript }
+                'blank' { " `r`n`t`n" }
+                'over' { Get-TestPaddedScript -Length 1048577 }
+            }
+
+            $run = Write-TestGenerator -StandardOutput ([System.Text.Encoding]::UTF8.GetBytes($text)) -StandardError ([System.Text.Encoding]::UTF8.GetBytes($ErrorText)) -ExitCode $ExitCode -SleepSeconds $SleepSeconds -HoldOutput:$HoldOutput
+
+            try
+            {
+                $call = Invoke-TestRegistration -CommandName 'cagen' -Generator $run.Generator
+            }
+            finally
+            {
+                if ($HoldOutput)
+                {
+                    $heldChildId = [int] (Get-Content -LiteralPath $run.HoldIdPath -TotalCount 1)
+                    Stop-Process -Id $heldChildId -Force -ErrorAction Ignore
+                    Wait-Process -Id $heldChildId -Timeout 10 -ErrorAction Ignore
+                }
+            }
+
+            $call.Message | Should -BeExactly "Failed to register completers from the generator '$($run.Generator)'. '$($run.CommandLine)' $Reason"
+            $call.Records | Should -BeNullOrEmpty
+            Get-Completer -CommandName 'cagen' -Native | Should -BeNullOrEmpty
+        }
+
+        It 'registers the target of a generator that prints <Case>' -TestCases @(
+            @{ Case = 'exactly 1048576 bytes'; Warned = $false }
+            @{ Case = 'UTF-16 LE with a byte-order mark'; Warned = $false }
+            @{ Case = 'a script and a standard error line, with one warning'; Warned = $true }
+        ) {
+            $parameters = @{}
+            switch -Wildcard ($Case)
+            {
+                'exactly*' { $parameters['StandardOutput'] = [System.Text.Encoding]::UTF8.GetBytes((Get-TestPaddedScript -Length 1048576)) }
+                'UTF-16*' { $parameters['StandardOutput'] = [byte[]] (@(0xFF, 0xFE) + [System.Text.Encoding]::Unicode.GetBytes($script:ValidScript)) }
+                'a script*' { $parameters['StandardOutput'] = $script:ValidScriptBytes; $parameters['StandardError'] = [System.Text.Encoding]::UTF8.GetBytes("note: deprecated flag`n") }
+            }
+
+            $run = Write-TestGenerator @parameters
+
+            $call = Invoke-TestRegistration -CommandName 'cagen' -Generator $run.Generator
+
+            $call.Message | Should -BeNullOrEmpty
+            @($call.Records.RuntimeKey) | Should -Be @('cagen')
+            (Get-Completer -CommandName 'cagen' -Native).Generator | Should -BeExactly $run.Generator
+
+            if ($Warned)
+            {
+                $call.Warnings | Should -Be @("'$($run.CommandLine)' wrote to standard error: note: deprecated flag")
+            }
+            else
+            {
+                $call.Warnings | Should -BeNullOrEmpty
+            }
+        }
+    }
+
+    Context 'Checking the printed text' {
+        It 'refuses a printed bash script with the parse-error text' {
+            $text = "# bash completion for cacheck`n__cacheck_debug()`n{`n    if [[ -n `${BASH_COMP_DEBUG_FILE-} ]]; then`n        echo `"`$*`"`n    fi`n}`ncomplete -o default -F __start_cacheck cacheck`n"
+            $tokens = $null
+            $parseErrors = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseInput($text, [ref] $tokens, [ref] $parseErrors)
+            $run = Get-TestTextGenerator -Text $text
+
+            $call = Invoke-TestRegistration -CommandName 'cacheck' -Generator $run.Generator
+
+            $call.Message | Should -BeExactly ("Failed to register completers from the generator '{0}'. The output of the generator is not a PowerShell script: {1} parse errors, the first at line {2}, column {3}: {4}" -f $run.Generator, $parseErrors.Count, $parseErrors[0].Extent.StartLineNumber, $parseErrors[0].Extent.StartColumnNumber, $parseErrors[0].Message)
+            Get-Completer -CommandName 'cacheck' -Native | Should -BeNullOrEmpty
+        }
+
+        It 'refuses a script that writes a second marker and then <Case>, before any of it runs' -TestCases @(
+            @{ Case = 'defines function TabExpansion'; Definition = 'function TabExpansion { }'; Reason = "The output of the generator defines the function 'TabExpansion', which would replace PowerShell's completion entry point." }
+            @{ Case = 'defines filter TabExpansion2'; Definition = 'filter TabExpansion2 { $_ }'; Reason = "The output of the generator defines the function 'TabExpansion2', which would replace PowerShell's completion entry point." }
+            @{ Case = 'defines function script:TabExpansion2'; Definition = 'function script:TabExpansion2 { }'; Reason = "The output of the generator defines the function 'TabExpansion2', which would replace PowerShell's completion entry point." }
+            @{ Case = 'defines function global:x'; Definition = 'function global:x { }'; Reason = "The output of the generator defines the global function 'x'." }
+        ) {
+            $secondMarkerPath = Join-Path -Path $TestDrive -ChildPath ('{0}.txt' -f [guid]::NewGuid().ToString('N'))
+            $run = Get-TestTextGenerator -Text ("Set-Content -LiteralPath {0} -Value 'ran'`n{1}`nRegister-ArgumentCompleter -Native -CommandName 'cacheck' -ScriptBlock {{ 'x' }}`n" -f (ConvertTo-TestQuotedText -Value $secondMarkerPath), $Definition)
+
+            $call = Invoke-TestRegistration -CommandName 'cacheck' -Generator $run.Generator
+
+            $call.Message | Should -BeExactly "Failed to register completers from the generator '$($run.Generator)'. $Reason"
+            Test-Path -LiteralPath $run.MarkerPath | Should -BeTrue -Because 'the generator itself ran'
+            Test-Path -LiteralPath $secondMarkerPath | Should -BeFalse -Because 'none of the printed script ran'
+            Get-Completer -CommandName 'cacheck' -Native | Should -BeNullOrEmpty
+        }
+
+        It 'refuses Write-Output ''hello'' with the calls-neither text and prints nothing' {
+            $run = Get-TestTextGenerator -Text "Write-Output 'hello'`n"
+            $message = $null
+
+            $streams = @(
+                try
+                {
+                    Register-Completer -CommandName 'cacheck' -FromGenerator $run.Generator -ErrorAction Continue *>&1
+                }
+                catch
+                {
+                    $message = $_.Exception.Message
+                }
+            )
+
+            $message | Should -BeExactly "Failed to register completers from the generator '$($run.Generator)'. The output of the generator calls neither Register-ArgumentCompleter nor Invoke-Expression, so it registers no completer."
+            $streams | Should -BeNullOrEmpty
+        }
+
+        It 'registers a script that reaches Register-ArgumentCompleter only through iex' {
+            $run = Get-TestTextGenerator -Text "'Register-ArgumentCompleter -Native -CommandName cacheck -ScriptBlock { ''iex-match'' }' | iex`n"
+
+            $call = Invoke-TestRegistration -CommandName 'cacheck' -Generator $run.Generator
+
+            $call.Message | Should -BeNullOrEmpty
+            @(Test-CompleterRegistration -CommandName 'cacheck' -Native -InputText 'cacheck ' -TargetOnly).CompletionText | Should -Be @('iex-match')
+        }
+    }
+
+    Context 'Capture shapes' {
+        It 'registers the one native target of the <Shape> shape, which completes <Line> as its script does' -TestCases @(
+            @{ Shape = 'clap'; Name = 'clapdemo'; Line = 'clapdemo '; Texts = @('build', 'run'); Neutralized = @() }
+            @{ Shape = 'cobra'; Name = 'cobrademo'; Line = 'cobrademo pr '; Texts = @('checkout', 'create', 'list'); Neutralized = @() }
+            @{ Shape = 'just'; Name = 'justdemo'; Line = 'justdemo '; Texts = @('recipe-build', 'recipe-test'); Neutralized = @() }
+            @{ Shape = 'typer'; Name = 'typerdemo'; Line = 'typerdemo s'; Texts = @('serve', 'status'); Neutralized = @('Import-Module', 'Set-PSReadLineKeyHandler') }
+        ) {
+            $shape = Get-TestShapeGenerator -Shape $Shape
+
+            $call = Invoke-TestRegistration -CommandName $Name -Generator $shape.Generator
+
+            $call.Message | Should -BeNullOrEmpty
+            @($call.Records.RuntimeKey) | Should -Be @($Name)
+            $call.Verbose[2] | Should -BeExactly "Captured 1 registrations from the output of '$($shape.Generator)': '$Name'."
+            @($call.Warnings) | Should -Be @($Neutralized | ForEach-Object -Process { "The script the generator '$($shape.Generator)' printed called $_, which CompleterActions did not run: a generated script may not change PSReadLine, import modules, or define global aliases." })
+            @(Test-CompleterRegistration -CommandName $Name -Native -InputText $Line -TargetOnly).CompletionText | Should -Be $Texts
+            [System.Environment]::GetEnvironmentVariable('CAJUSTDEMO_COMPLETE') | Should -BeNullOrEmpty
+        }
+
+        It 'neutralises each of the six commands with one warning, and keeps an alias set without a scope for its completer' {
+            if ($null -eq (Get-Module -Name 'PSReadLine'))
+            {
+                Set-ItResult -Skipped -Because 'PSReadLine is not loaded in this session'
+                return
+            }
+
+            $run = Get-TestTextGenerator -Text @'
+function Get-CaNeutralValue
+{
+    'neutral-alias-match'
+}
+
+Set-Alias -Name 'zzcaneutral' -Value 'Get-CaNeutralValue'
+Import-Module -Name 'zzcanomodule'
+Import-Module -Name 'zzcanomodule' -Global
+Set-PSReadLineKeyHandler -Chord 'Ctrl+Alt+F12' -Function 'MenuComplete'
+Set-PSReadLineKeyHandler -Chord 'Ctrl+Alt+F11' -Function 'MenuComplete'
+Remove-PSReadLineKeyHandler -Chord 'Tab'
+Remove-PSReadLineKeyHandler -Chord 'Enter'
+Set-PSReadLineOption -ContinuationPrompt 'zzca> '
+Set-PSReadLineOption -BellStyle 'None'
+Set-Alias -Name 'zzca' -Value 'Get-Date' -Scope Global
+Set-Alias -Name 'zzca' -Value 'Get-Date' -Scope Global
+New-Alias -Name 'zzcanew' -Value 'Get-Date' -Scope Global
+New-Alias -Name 'zzcanew' -Value 'Get-Date' -Scope Global
+Register-ArgumentCompleter -Native -CommandName 'cacheck' -ScriptBlock { zzcaneutral }
+'@
+            $before = Get-TestPSReadLineSnapshot
+
+            $call = Invoke-TestRegistration -CommandName 'cacheck' -Generator $run.Generator
+            $after = Get-TestPSReadLineSnapshot
+
+            $call.Message | Should -BeNullOrEmpty
+            @($call.Warnings) | Should -Be @('Import-Module', 'Set-PSReadLineKeyHandler', 'Remove-PSReadLineKeyHandler', 'Set-PSReadLineOption', 'Set-Alias', 'New-Alias' | ForEach-Object -Process { "The script the generator '$($run.Generator)' printed called $_, which CompleterActions did not run: a generated script may not change PSReadLine, import modules, or define global aliases." })
+            $after.KeyHandlers | Should -Be $before.KeyHandlers
+            $after.Options | Should -BeExactly $before.Options
+            Get-Alias -Name 'zzca', 'zzcanew' -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+            @(Test-CompleterRegistration -CommandName 'cacheck' -Native -InputText 'cacheck ' -TargetOnly).CompletionText | Should -Be @('neutral-alias-match')
+        }
+
+        It 'returns the match of a captured completer that writes an error first, and lets a completer reach the real Register-ArgumentCompleter at tab time' {
+            $run = Get-TestTextGenerator -Text @'
+Register-ArgumentCompleter -Native -CommandName 'caerror' -ScriptBlock {
+    Write-Error -Message 'caerror tab-time error'
+    'caerror-match'
+}
+
+Register-ArgumentCompleter -Native -CommandName 'catabtime' -ScriptBlock {
+    Register-ArgumentCompleter -Native -CommandName 'catabtimeinner' -ScriptBlock { 'inner' }
+    'catabtime-match'
+}
+'@
+            $call = Invoke-TestRegistration -CommandName 'caerror', 'catabtime' -Generator $run.Generator
+
+            # The completers run under the session's preference, which the suite may have set to Stop.
+            $savedPreference = (Get-Variable -Name 'ErrorActionPreference' -Scope Global).Value
+            try
+            {
+                Set-Variable -Name 'ErrorActionPreference' -Scope Global -Value 'Continue'
+                $errorMatches = @(Test-CompleterRegistration -CommandName 'caerror' -Native -InputText 'caerror ' -TargetOnly)
+                $tabTimeMatches = @(Test-CompleterRegistration -CommandName 'catabtime' -Native -InputText 'catabtime ' -TargetOnly)
+            }
+            finally
+            {
+                Set-Variable -Name 'ErrorActionPreference' -Scope Global -Value $savedPreference
+            }
+
+            $call.Message | Should -BeNullOrEmpty
+            @($errorMatches.CompletionText) | Should -Be @('caerror-match')
+            @($tabTimeMatches.CompletionText) | Should -Be @('catabtime-match')
+            (Get-Completer -CommandName 'catabtimeinner' -Native).Source | Should -Be 'Discovered'
+        }
+    }
+
+    Context 'Capture failures' {
+        It 'fails a script that <Case> with its text, and registers nothing' -TestCases @(
+            @{ Case = 'throws'; Text = "Register-ArgumentCompleter -Native -CommandName 'cafail' -ScriptBlock { 'x' }`nthrow 'cafail thrown'"; Reason = 'The script the generator printed failed: cafail thrown' }
+            @{ Case = 'writes a non-terminating error'; Text = "Write-Error -Message 'cafail written'`nRegister-ArgumentCompleter -Native -CommandName 'cafail' -ScriptBlock { 'x' }"; Reason = 'The script the generator printed failed: cafail written' }
+            @{ Case = 'registers no completer'; Text = "Invoke-Expression -Command '`$null = 1'"; Reason = 'The script the generator printed registered no completer.' }
+        ) {
+            $run = Get-TestTextGenerator -Text $Text
+
+            $call = Invoke-TestRegistration -CommandName 'cafail' -Generator $run.Generator
+
+            $call.Message | Should -BeExactly "Failed to register completers from the generator '$($run.Generator)'. $Reason"
+            $call.Records | Should -BeNullOrEmpty
+            Get-Completer -CommandName 'cafail' -Native | Should -BeNullOrEmpty
+        }
+
+        It 'puts CAJUSTDEMO_COMPLETE back as it was, <Before>, when the second stage of the just shape fails' -TestCases @(
+            @{ Before = 'not set'; Value = $null }
+            @{ Before = 'set to before'; Value = 'before' }
+        ) {
+            $shape = Get-TestShapeGenerator -Shape 'just'
+            $generator = "$($shape.Generator) fail"
+
+            try
+            {
+                [System.Environment]::SetEnvironmentVariable('CAJUSTDEMO_COMPLETE', $(if ($null -eq $Value) { [NullString]::Value } else { $Value }))
+                $call = Invoke-TestRegistration -CommandName 'justdemo' -Generator $generator
+                $after = [System.Environment]::GetEnvironmentVariable('CAJUSTDEMO_COMPLETE')
+            }
+            finally
+            {
+                [System.Environment]::SetEnvironmentVariable('CAJUSTDEMO_COMPLETE', [NullString]::Value)
+            }
+
+            $call.Message | Should -BeExactly "Failed to register completers from the generator '$generator'. The script the generator printed failed: The second stage of justdemo failed."
+            $after | Should -Be $Value
+            Get-Completer -CommandName 'justdemo' -Native | Should -BeNullOrEmpty
+        }
+    }
+
+    Context 'Targets' {
+        It 'registers only cademo for -CommandName cademo, with a verbose line for each of the four registrations it does not name' {
+            $shape = Get-TestShapeGenerator -Shape 'cademo'
+            $others = @("'cademo2'", "'cademo' / 'Mode' (parameter)", "'Shared' (every command)", '(native fallback)')
+
+            $call = Invoke-TestRegistration -CommandName 'cademo' -Generator $shape.Generator
+
+            $call.Message | Should -BeNullOrEmpty
+            @($call.Records.RuntimeKey) | Should -Be @('cademo')
+            @($call.Verbose | Select-Object -Skip 2) | Should -Be @(
+                "Captured 5 registrations from the output of '$($shape.Generator)': 'cademo', 'cademo2', 'cademo' / 'Mode' (parameter), 'Shared' (every command), (native fallback)."
+                $others | ForEach-Object -Process { "The generator '$($shape.Generator)' also registers $_, which -CommandName does not name, so it was not registered." }
+                "Registered 'cademo' from the generator '$($shape.Generator)'."
+            )
+            Get-Completer -CommandName 'cademo2' -Native | Should -BeNullOrEmpty
+            Get-Completer -CommandName 'cademo' -ParameterName 'Mode' | Should -BeNullOrEmpty
+        }
+
+        It 'returns <Expected> for -CommandName <Names>' -TestCases @(
+            @{ Names = @('cademo2', 'cademo'); Expected = @('cademo2', 'cademo') }
+            @{ Names = @('cademo', 'cademo'); Expected = @('cademo') }
+            @{ Names = @('CADEMO'); Expected = @('CADEMO') }
+        ) {
+            $call = Invoke-TestRegistration -CommandName $Names -Generator (Get-TestShapeGenerator -Shape 'cademo').Generator
+
+            $call.Message | Should -BeNullOrEmpty
+            @($call.Records.RuntimeKey) | Should -BeExactly $Expected
+            @(Get-Completer -State Active | Where-Object -Property Source -EQ -Value 'Managed' | ForEach-Object -MemberName RuntimeKey | Sort-Object) | Should -BeExactly @($Expected | Sort-Object)
+        }
+
+        It 'fails -CommandName cademo3 with the list of what the script registers' {
+            $shape = Get-TestShapeGenerator -Shape 'cademo'
+
+            $call = Invoke-TestRegistration -CommandName 'cademo3' -Generator $shape.Generator
+
+            $call.Message | Should -BeExactly "Failed to register completers from the generator '$($shape.Generator)'. The script the generator printed does not register a native completer for 'cademo3'. It registers: 'cademo', 'cademo2', 'cademo' / 'Mode' (parameter), 'Shared' (every command), (native fallback)."
+            @(Get-Completer -State Active) | Should -BeNullOrEmpty
+        }
+    }
+
+    Context 'All or none, the same generator again, and -Force' {
+        It 'fails -CommandName cademo, cademo2 over an unmanaged entry for cademo2, and leaves cademo unregistered' {
+            $shape = Get-TestShapeGenerator -Shape 'cademo'
+            $unmanaged = { 'unmanaged' }
+            Register-ArgumentCompleter -Native -CommandName 'cademo2' -ScriptBlock $unmanaged
+
+            $call = Invoke-TestRegistration -CommandName 'cademo', 'cademo2' -Generator $shape.Generator
+
+            $call.Message | Should -BeExactly "Failed to register completers from the generator '$($shape.Generator)'. A runtime completer registration already exists for 'cademo2'. Use -Force to replace it."
+            Get-Completer -CommandName 'cademo' -Native | Should -BeNullOrEmpty
+            [object]::ReferenceEquals((Get-TestRuntimeBlock -Name 'cademo2'), $unmanaged) | Should -BeTrue
+        }
+
+        It 'restores the earlier state of the first target when the runtime write of the second fails' {
+            $shape = Get-TestShapeGenerator -Shape 'cademo'
+            $earlier = Register-Completer -CommandName 'cademo' -Native -ScriptBlock { 'earlier' } -PassThru
+
+            & (Get-Module -Name 'CompleterActions') {
+                $script:TestRuntimeWriteFunction = ${function:Add-RuntimeCompleterRegistration}
+
+                function script:Add-RuntimeCompleterRegistration
+                {
+                    param($Target, $ScriptBlock, $Runtime)
+
+                    if ($Target.RuntimeKey -eq 'cademo2')
+                    {
+                        throw 'forced runtime write failure'
+                    }
+
+                    & $script:TestRuntimeWriteFunction @PSBoundParameters
+                }
+            }
+
+            $call = Invoke-TestRegistration -CommandName 'cademo', 'cademo2' -Generator $shape.Generator -Force
+            $kept = Get-Completer -CommandName 'cademo' -Native
+
+            $call.Message | Should -BeExactly "Failed to register completers from the generator '$($shape.Generator)'. Failed to register the completer 'cademo2'. forced runtime write failure"
+            $kept.State | Should -Be 'Active'
+            $kept.Generator | Should -BeExactly ''
+            [object]::ReferenceEquals($kept.ScriptBlock, $earlier.ScriptBlock) | Should -BeTrue
+            [object]::ReferenceEquals((Get-TestRuntimeBlock -Name 'cademo'), $earlier.ScriptBlock) | Should -BeTrue
+            Get-Completer -CommandName 'cademo2' -Native | Should -BeNullOrEmpty
+        }
+
+        It 'returns equal records for the same call twice and keeps the runtime entries of the first call' {
+            $shape = Get-TestShapeGenerator -Shape 'cademo'
+            $first = Invoke-TestRegistration -CommandName 'cademo', 'cademo2' -Generator $shape.Generator
+            $runtimeBlocks = @(Get-TestRuntimeBlock -Name 'cademo'; Get-TestRuntimeBlock -Name 'cademo2')
+
+            $second = Invoke-TestRegistration -CommandName 'cademo', 'cademo2' -Generator $shape.Generator
+
+            $first.Message | Should -BeNullOrEmpty
+            $second.Message | Should -BeNullOrEmpty
+            $second.Records | Should -HaveCount 2
+
+            for ($index = 0; $index -lt 2; $index++)
+            {
+                foreach ($property in 'Key', 'RuntimeKey', 'CommandName', 'IsNative', 'Source', 'State', 'Trusted', 'ScriptPath', 'ScriptText', 'Generator')
+                {
+                    $second.Records[$index].$property | Should -BeExactly $first.Records[$index].$property -Because "the second call returns the record of the first ($property)"
+                }
+
+                [object]::ReferenceEquals($second.Records[$index].ScriptBlock, $first.Records[$index].ScriptBlock) | Should -BeTrue
+                [object]::ReferenceEquals($second.Records[$index].ImportModule, $first.Records[$index].ImportModule) | Should -BeTrue
+            }
+
+            [object]::ReferenceEquals((Get-TestRuntimeBlock -Name 'cademo'), $runtimeBlocks[0]) | Should -BeTrue
+            [object]::ReferenceEquals((Get-TestRuntimeBlock -Name 'cademo2'), $runtimeBlocks[1]) | Should -BeTrue
+            @($second.Verbose | Select-Object -Last 2) | Should -Be @(
+                "'cademo' is already registered from the generator '$($shape.Generator)'."
+                "'cademo2' is already registered from the generator '$($shape.Generator)'."
+            )
+        }
+
+        It 'needs -Force over <Case>, and -Force replaces the target' -TestCases @(
+            @{ Case = 'a changed completer text'; Setup = 'Changed'; Reason = "A module-managed completer registration already exists for 'cademo'. Use -Force to replace it." }
+            @{ Case = 'a completer text that differs only in case'; Setup = 'TextCase'; Reason = "A module-managed completer registration already exists for 'cademo'. Use -Force to replace it." }
+            @{ Case = 'another generator string for the same program'; Setup = 'Other'; Reason = "A module-managed completer registration already exists for 'cademo'. Use -Force to replace it." }
+            @{ Case = 'a generator string that differs only in case'; Setup = 'GeneratorCase'; Reason = "A module-managed completer registration already exists for 'cademo'. Use -Force to replace it." }
+            @{ Case = 'a Stale generator record'; Setup = 'Stale'; Reason = "The module-managed completer registration for 'cademo' is stale: the runtime registration was replaced or removed outside this module. Use -Force to replace the live registration and reconcile the managed record." }
+            @{ Case = 'a Register-Completer -ScriptBlock record'; Setup = 'ScriptBlock'; Reason = "A module-managed completer registration already exists for 'cademo'. Use -Force to replace it." }
+        ) {
+            $shape = Get-TestShapeGenerator -Shape 'cademo'
+            $generator = $shape.Generator
+
+            if ($Setup -eq 'ScriptBlock')
+            {
+                Register-Completer -CommandName 'cademo' -Native -ScriptBlock { 'own' }
+            }
+            else
+            {
+                (Invoke-TestRegistration -CommandName 'cademo' -Generator $generator).Message | Should -BeNullOrEmpty
+            }
+
+            switch ($Setup)
+            {
+                'Stale' { Register-ArgumentCompleter -Native -CommandName 'cademo' -ScriptBlock { 'outside' } }
+                'Other' { $generator = "$generator other" }
+                # The fixture's shape switch ignores case, so the program prints the same text.
+                'GeneratorCase' { $generator = $generator.Replace(' cademo ', ' CADEMO ') }
+            }
+
+            try
+            {
+                switch ($Setup)
+                {
+                    'Changed' { [System.Environment]::SetEnvironmentVariable('CADEMO_FIXTURE_VERSION', '2') }
+                    'TextCase' { [System.Environment]::SetEnvironmentVariable('CADEMO_FIXTURE_VERSION', 'case') }
+                }
+
+                $refused = Invoke-TestRegistration -CommandName 'cademo' -Generator $generator
+                $forced = Invoke-TestRegistration -CommandName 'cademo' -Generator $generator -Force
+            }
+            finally
+            {
+                [System.Environment]::SetEnvironmentVariable('CADEMO_FIXTURE_VERSION', [NullString]::Value)
+            }
+
+            $expectedTexts = switch ($Setup)
+            {
+                'Changed' { @('cademo-three') }
+                'TextCase' { @('CADEMO-ONE', 'CADEMO-TWO') }
+                default { @('cademo-one', 'cademo-two') }
+            }
+
+            $refused.Message | Should -BeExactly "Failed to register completers from the generator '$generator'. $Reason"
+            $refused.Records | Should -BeNullOrEmpty
+            $forced.Message | Should -BeNullOrEmpty
+            $forced.Records[0].State | Should -Be 'Active'
+            $forced.Records[0].Generator | Should -BeExactly $generator
+            [object]::ReferenceEquals((Get-TestRuntimeBlock -Name 'cademo'), $forced.Records[0].ScriptBlock) | Should -BeTrue
+            @(Test-CompleterRegistration -CommandName 'cademo' -Native -InputText 'cademo ' -TargetOnly).CompletionText | Should -BeExactly $expectedTexts
+        }
+    }
+
+    Context '-WhatIf and -Confirm' {
+        It 'prints one What if line in a child process, and runs and registers nothing' {
+            $shape = Get-TestShapeGenerator -Shape 'clap'
+            $probePath = Join-Path -Path $TestDrive -ChildPath 'whatif.ps1'
+            Set-Content -LiteralPath $probePath -Encoding utf8 -Value @(
+                'Import-Module -Name {0}' -f (ConvertTo-TestQuotedText -Value $script:ManifestPath)
+                'Register-Completer -CommandName clapdemo, clapdemo2 -FromGenerator {0} -WhatIf' -f (ConvertTo-TestQuotedText -Value $shape.Generator)
+                '''Registered: '' + @(Get-Completer | Where-Object -Property CommandName -Like -Value ''clapdemo*'').Count'
+            )
+
+            $output = @(& $script:PwshPath -NoProfile -NonInteractive -File $probePath 2>&1 | ForEach-Object -Process { "$_" })
+
+            $output | Should -Be @(
+                "What if: Performing the operation ""Register completers from the output of '$($shape.CommandLine)'"" on target ""clapdemo, clapdemo2""."
+                'Registered: 0'
+            )
+            Test-Path -LiteralPath $shape.MarkerPath | Should -BeFalse
+        }
+
+        It 'fails a refused string and an unknown program under -WhatIf with their texts' {
+            $name = 'zz_nogenerator_{0}' -f ([guid]::NewGuid().ToString('N').Substring(0, 8))
+
+            $refused = { Register-Completer -CommandName 'clapdemo' -FromGenerator 'tool | more' -WhatIf } | Should -Throw -PassThru
+            $unknown = { Register-Completer -CommandName 'clapdemo' -FromGenerator "$name completion powershell" -WhatIf } | Should -Throw -PassThru
+
+            $refused.Exception.Message | Should -BeExactly "Failed to register completers from the generator 'tool | more'. $script:Rule 'tool | more' is a pipeline."
+            $unknown.Exception.Message | Should -BeExactly "Failed to register completers from the generator '$name completion powershell'. The program '$name' was not found as an application."
+        }
+
+        It 'runs and registers nothing when -Confirm is declined, in a child process' {
+            $shape = Get-TestShapeGenerator -Shape 'clap'
+            $probePath = Join-Path -Path $TestDrive -ChildPath 'confirm.ps1'
+            Set-Content -LiteralPath $probePath -Encoding utf8 -Value @(
+                'Import-Module -Name {0}' -f (ConvertTo-TestQuotedText -Value $script:ManifestPath)
+                'Register-Completer -CommandName clapdemo -FromGenerator {0} -Confirm' -f (ConvertTo-TestQuotedText -Value $shape.Generator)
+                '''Registered: '' + @(Get-Completer | Where-Object -Property CommandName -EQ -Value ''clapdemo'').Count'
+            )
+
+            $output = @('n' | & $script:PwshPath -NoProfile -NoLogo -File $probePath 2>&1 | ForEach-Object -Process { "$_" })
+
+            $LASTEXITCODE | Should -Be 0 -Because ($output -join [Environment]::NewLine)
+            $output -join [Environment]::NewLine | Should -Match '(?m)(?:^|"\):)n\s*$' -Because 'the host echoes the answer the prompt consumed, on its own line on Windows and after the prompt text on Linux'
+            $output | Should -Contain 'Registered: 0'
+            Test-Path -LiteralPath $shape.MarkerPath | Should -BeFalse
+        }
+    }
+
+    Context 'The record' {
+        It 'returns one Active, Managed, trusted record that carries the generator and its capture module, with the verbose lines in order, and Unregister-Completer removes it' {
+            $shape = Get-TestShapeGenerator -Shape 'clap'
+
+            $call = Invoke-TestRegistration -CommandName 'clapdemo' -Generator $shape.Generator
+            $record = $call.Records[0]
+
+            $call.Message | Should -BeNullOrEmpty
+            $call.Records | Should -HaveCount 1
+            $record | Should -BeOfType ([CompleterActions.CompleterRegistration])
+            $record.RuntimeKey | Should -BeExactly 'clapdemo'
+            $record.IsNative | Should -BeTrue
+            $record.State | Should -Be 'Active'
+            $record.Source | Should -Be 'Managed'
+            $record.IsManaged | Should -BeTrue
+            $record.Trusted | Should -BeTrue
+            $record.ScriptPath | Should -BeNullOrEmpty
+            $record.Generator | Should -BeExactly $shape.Generator
+            $record.ImportModule | Should -Not -BeNullOrEmpty
+            $record.ImportModule.Name | Should -Not -Be 'CompleterActions'
+            [object]::ReferenceEquals($record.ScriptBlock.Module, $record.ImportModule) | Should -BeTrue
+            $record.ScriptText | Should -BeExactly $record.ScriptBlock.ToString()
+            $call.Verbose | Should -HaveCount 4
+            $call.Verbose[0] | Should -BeExactly "Resolved '$script:PwshPath' to the application '$script:PwshPath'."
+            $call.Verbose[1] | Should -Match ('^' + [regex]::Escape("Ran '$($shape.CommandLine)': exit 0, ") + '[0-9]+ bytes, [0-9]+ ms\.$')
+            $call.Verbose[2] | Should -BeExactly "Captured 1 registrations from the output of '$($shape.Generator)': 'clapdemo'."
+            $call.Verbose[3] | Should -BeExactly "Registered 'clapdemo' from the generator '$($shape.Generator)'."
+
+            Unregister-Completer -CommandName 'clapdemo' -Native -Confirm:$false
+
+            Get-Completer -CommandName 'clapdemo' -Native | Should -BeNullOrEmpty
+        }
+
+        It 'returns the record Stale with its Generator after Register-ArgumentCompleter replaces the entry' {
+            $shape = Get-TestShapeGenerator -Shape 'clap'
+            $null = Invoke-TestRegistration -CommandName 'clapdemo' -Generator $shape.Generator
+            Register-ArgumentCompleter -Native -CommandName 'clapdemo' -ScriptBlock { 'outside' }
+
+            $stale = Get-Completer -CommandName 'clapdemo' -Native | Where-Object -Property Source -EQ -Value 'Managed'
+
+            $stale.State | Should -Be 'Stale'
+            $stale.Generator | Should -BeExactly $shape.Generator
+        }
+    }
+
+    Context 'Generator records in the other commands' {
+        BeforeEach {
+            $script:CademoShape = Get-TestShapeGenerator -Shape 'cademo'
+            $script:CademoCall = Invoke-TestRegistration -CommandName 'cademo', 'cademo2' -Generator $script:CademoShape.Generator
+            $script:CademoCall.Message | Should -BeNullOrEmpty
+        }
+
+        It 'returns a generator record from Get-Completer -State Active and completes it through Test-CompleterRegistration -TargetOnly' {
+            $record = Get-Completer -State Active | Where-Object -Property RuntimeKey -EQ -Value 'cademo'
+
+            $record.Generator | Should -BeExactly $script:CademoShape.Generator
+            @(Test-CompleterRegistration -CommandName 'cademo' -Native -InputText 'cademo ' -TargetOnly).CompletionText | Should -Be @('cademo-one', 'cademo-two')
+        }
+
+        It 'refuses Reset-Completer with one CompleterResetFailed that names both targets and no target of another generator or a script block, and the line it suggests runs as printed' {
+            $generator = $script:CademoShape.Generator
+            $line = "Register-Completer -CommandName cademo, cademo2 -FromGenerator '$($generator.Replace("'", "''"))' -Force"
+            (Invoke-TestRegistration -CommandName 'clapdemo' -Generator (Get-TestShapeGenerator -Shape 'clap').Generator).Message | Should -BeNullOrEmpty
+            Register-Completer -CommandName 'cagen' -Native -ScriptBlock { 'own' }
+            $before = Get-TestRuntimeBlock -Name 'cademo'
+
+            $resetErrors = @(Reset-Completer -CommandName 'cademo' -Native -ErrorAction Continue 2>&1)
+
+            $resetErrors | Should -HaveCount 1
+            $resetErrors[0].FullyQualifiedErrorId | Should -BeLike 'CompleterResetFailed,*'
+            $resetErrors[0].Exception.Message | Should -BeExactly "Failed to reset the completer 'cademo'. The completer registration 'cademo' was registered from the generator '$generator', so there is no script to reload. Run $line to run the generator again."
+            (Get-Completer -CommandName 'cademo' -Native).State | Should -Be 'Active'
+
+            & ([scriptblock]::Create($line))
+
+            $after = @(Get-Completer -CommandName 'cademo', 'cademo2' -Native)
+            @($after.State) | Should -Be @('Active', 'Active')
+            @($after.Generator) | Should -Be @($generator, $generator)
+            [object]::ReferenceEquals((Get-TestRuntimeBlock -Name 'cademo'), $before) | Should -BeFalse -Because 'the generator ran again'
+        }
+
+        It 'leaves generator records out of Export-CompleterSet without input, with one warning each, and a script-block record out without one' {
+            $scriptPath = Join-Path -Path $TestDrive -ChildPath 'caexport_completer.ps1'
+            Set-Content -LiteralPath $scriptPath -Value "Register-ArgumentCompleter -Native -CommandName 'caexport' -ScriptBlock { 'x' }" -Encoding utf8
+            Register-Completer -LiteralPath $scriptPath -Lazy -Trusted -CommandName 'caexport' -Native
+            Register-Completer -CommandName 'cagen' -Native -ScriptBlock { 'own' }
+            $setPath = Join-Path -Path $TestDrive -ChildPath 'generator.psd1'
+
+            Export-CompleterSet -Path $setPath -WarningVariable exportWarnings -WarningAction SilentlyContinue
+
+            @($exportWarnings.Message | Sort-Object) | Should -Be @(
+                "The completer 'cademo' was registered from the generator '$($script:CademoShape.Generator)' and has no script file, so it is not in the set."
+                "The completer 'cademo2' was registered from the generator '$($script:CademoShape.Generator)' and has no script file, so it is not in the set."
+            )
+            @((Import-PowerShellDataFile -LiteralPath $setPath).Entries.Targets.CommandName) | Should -Be @('caexport')
+        }
+
+        It 'fails Export-CompleterSet given a generator record, with the generator text' {
+            $setPath = Join-Path -Path $TestDrive -ChildPath 'piped.psd1'
+
+            $failure = { Get-Completer -CommandName 'cademo' -Native | Export-CompleterSet -Path $setPath } | Should -Throw -PassThru
+
+            $failure.Exception.Message | Should -BeExactly "Failed to export completer set. The completer 'cademo' was registered from the generator '$($script:CademoShape.Generator)'. A completer set holds script files; save the generator's output to a file and register that file to put it in a set."
+            Test-Path -LiteralPath $setPath | Should -BeFalse
+        }
+
+        It 'replaces a generator record with Register-Completer -Native -ScriptBlock -Force, which leaves Generator empty' {
+            $record = Register-Completer -CommandName 'cademo' -Native -ScriptBlock { 'own' } -Force -PassThru
+
+            $record.Generator | Should -BeExactly ''
+            $record.Trusted | Should -BeFalse
+            (Get-Completer -CommandName 'cademo' -Native).Generator | Should -BeExactly ''
+        }
+
+        It 'gives Generator empty and Trusted False to a generator record piped to Register-Completer -Force' {
+            $generatorRecord = Get-Completer -CommandName 'cademo' -Native
+
+            $record = $generatorRecord | Register-Completer -Force -PassThru
+
+            $record.Generator | Should -BeExactly ''
+            $record.Trusted | Should -BeFalse
+            $record.ScriptText | Should -BeExactly $generatorRecord.ScriptText
+        }
+    }
+}

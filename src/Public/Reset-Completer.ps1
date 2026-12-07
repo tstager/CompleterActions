@@ -220,6 +220,12 @@ function Reset-Completer
                 {
                     "The module-managed completer registration for '$runtimeKey' is stale. Use Register-Completer -Force to register it again."
                 }
+                elseif (-not [string]::IsNullOrEmpty($managedRegistration.Generator))
+                {
+                    $generator = $managedRegistration.Generator
+                    $names = @((Get-ManagedCompleterRegistrationTable).Values | Where-Object { [string]::Equals($_.Generator, $generator, [System.StringComparison]::Ordinal) } | ForEach-Object -MemberName CommandName)
+                    "The completer registration '$runtimeKey' was registered from the generator '$generator', so there is no script to reload. Run Register-Completer -CommandName $($names -join ', ') -FromGenerator '$(ConvertTo-CompleterSingleQuotedText -Value $generator)' -Force to run the generator again."
+                }
                 elseif ([string]::IsNullOrWhiteSpace($managedRegistration.ScriptPath))
                 {
                     "The completer registration '$runtimeKey' was registered from a script block, not a script file, so there is nothing to reload."

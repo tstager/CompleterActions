@@ -2385,8 +2385,9 @@ native command whose name contains a colon, such as an alias named
 the key's lowercasing merges, such as one spelled with the Kelvin sign
 (U+212A) and one with the letter K. Each target is updated transactionally:
 if the runtime or managed write fails, the previous runtime and managed state are
-restored and any rollback failure is reported alongside the original error. The
-command supports array inputs for command and parameter targets, and it can
+restored and any rollback failure is reported alongside the original error.
+With `-FromGenerator` the targets of one call are one transaction instead, as
+described below. The command supports array inputs for command and parameter targets, and it can
 also accept pipeline `InputObject` values that describe the target and expose a
 `ScriptBlock` property.
 
@@ -2419,7 +2420,51 @@ before it failed, for example with `Register-Completer -Force` or
 Nothing is written to the host. Registering the same target again with `-Force`
 retries the load, or use `Reset-Completer`. Lazy loading runs entirely inside
 the ordinary completer call; it never hooks key handlers, replaces
-`TabExpansion2`, or changes PSReadLine options.</maml:para>
+`TabExpansion2`, or changes PSReadLine options.
+
+With `-FromGenerator` the command registers the PowerShell completion script a
+tool prints, such as the output of `rustup completions powershell`. It runs the
+program once, checks the text it printed, runs that text once in a capture
+module, and registers the native completers `-CommandName` names. Every target
+is checked before any is written and the targets are written together, so when
+one cannot be registered none is, and a failed write restores every target of
+the call. The records are `Active` and `Managed`, with `Trusted` `True`, no
+`ScriptPath`, the capture module as `ImportModule`, and the `-FromGenerator`
+string as `Generator`. A target whose live record carries the same `Generator`
+and a completer with exactly the same text is left as it is, so running the
+same line twice, as a profile dot-sourced twice does, is a no-op; the generator
+still runs, because its output is what is compared. Any other registration over
+an existing one needs `-Force`: a changed completer text after the tool was
+upgraded, another generator string, a record that is not a generator's, a stale
+record, or an entry made outside this module.
+
+The text a generator prints is trusted code. `-FromGenerator` runs the program
+you name, once, then runs the PowerShell it printed with your session's full
+rights, before any record exists. It is the trust of the usual profile line
+`&lt;tool&gt; completion powershell | Out-String | Invoke-Expression`. As for that
+line, the execution policy does not apply to the text, which runs as a script
+block and is never a file, and the strict grammar is never applied. The checks
+are guard rails against accidents, not a sandbox. The checks of the printed
+text catch the wrong shell's output, text that is not PowerShell, and the known
+ways a completion script replaces PowerShell's entry points; the neutralised
+commands catch the known session-altering commands when they are called by
+their plain names. Neither stops code that means to get past them, and these
+get past them: a module-qualified call, such as
+`PSReadLine\Set-PSReadLineOption` or
+`Microsoft.PowerShell.Core\Register-ArgumentCompleter`, which writes the live
+completer table while the text runs and leaves the entry there even when the
+call then fails; a call through `&amp; (Get-Command ... -CommandType Cmdlet)`, a
+.NET call such as `[Microsoft.PowerShell.PSConsoleReadLine]::SetKeyHandler`, or
+the function and variable drives (`Set-Item Function:global:x`); a `$global:`
+assignment, `Set-Variable -Scope Global`, and `Set-Alias` or `New-Alias` with a
+numeric scope (`-Scope 1` from the text's top level is the global scope); any
+text the script runs through `Invoke-Expression`, which skips every check of
+the printed text, and any program it starts, which is found by ordinary command
+lookup and runs without the output limit, the deadline, or closed standard
+input; files, the registry, the network, processes, and environment variables,
+apart from the restore described under `-FromGenerator`; and whatever the
+completer does at each tab press later. What the text and the capture do in
+constrained language mode was not verified.</maml:para>
     </maml:description>
     <command:syntax>
       <command:syntaxItem>
@@ -2446,6 +2491,53 @@ the ordinary completer call; it never hooks key handlers, replaces
           <command:parameterValue required="true" variableLength="false">scriptblock</command:parameterValue>
           <dev:type>
             <maml:name>System.Management.Automation.ScriptBlock</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>Force</maml:name>
+          <maml:description />
+          <dev:type>
+            <maml:name>System.Management.Automation.SwitchParameter</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>PassThru</maml:name>
+          <maml:description />
+          <dev:type>
+            <maml:name>System.Management.Automation.SwitchParameter</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>WhatIf</maml:name>
+          <maml:description />
+          <dev:type>
+            <maml:name>System.Management.Automation.SwitchParameter</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>Confirm</maml:name>
+          <maml:description />
+          <dev:type>
+            <maml:name>System.Management.Automation.SwitchParameter</maml:name>
+          </dev:type>
+        </command:parameter>
+      </command:syntaxItem>
+      <command:syntaxItem>
+        <maml:name>Register-Completer</maml:name>
+        <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>CommandName</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">string[]</command:parameterValue>
+          <dev:type>
+            <maml:name>System.String[]</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>FromGenerator</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">string</command:parameterValue>
+          <dev:type>
+            <maml:name>System.String</maml:name>
           </dev:type>
         </command:parameter>
         <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
@@ -2730,7 +2822,14 @@ the ordinary completer call; it never hooks key handlers, replaces
           <maml:para>Specifies one or more command names whose completers should be registered.
 With `-Lazy` the parameter names the targets the script owns; it is required
 with `-Trusted` and optional under the strict tier, where every name given must
-be one the script registers.</maml:para>
+be one the script registers. With `-FromGenerator` it is required and names the
+native targets to register: the printed script must register each of them
+natively, a name given twice is registered once, and each record carries the
+name as given. The script's other registrations are not registered, and
+`-Verbose` names each of them. No `.exe` twin is added: a completer for
+`rustup` also answers `rustup.exe` and a full path, but one for `gh.exe` does
+not answer `gh`, so `-CommandName gh, gh.exe` fails for a script that registers
+`gh`.</maml:para>
         </maml:description>
         <command:parameterValue required="true" variableLength="true">System.String[]</command:parameterValue>
         <dev:type>
@@ -2754,10 +2853,58 @@ the new completer, including a stale managed record whose live runtime value
 was changed outside this module and a `Failed` lazy record whose load should be
 retried; `Reset-Completer` retries that load without registering it again.
 A script block from a new instance of the module that registered a live
-managed record replaces it without `-Force`; see the description.</maml:para>
+managed record replaces it without `-Force`; see the description. With
+`-FromGenerator`, `-Force` replaces every target the call names, a record from
+the same generator with the same completer text included.</maml:para>
         </maml:description>
         <dev:type>
           <maml:name>System.Management.Automation.SwitchParameter</maml:name>
+        </dev:type>
+      </command:parameter>
+      <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="false" position="Named" aliases="none">
+        <maml:name>FromGenerator</maml:name>
+        <maml:description>
+          <maml:para>A command that prints a PowerShell completion script, such as
+`rustup completions powershell` or `gh completion -s powershell`. The string is
+parsed as PowerShell and must be one program followed by literal arguments:
+bare words, quoted strings without variables, numbers, and parameter tokens
+without an attached argument. A leading `&amp;` allows a quoted program path.
+Nothing in it is expanded, and a relative path in an argument resolves against
+the temporary directory, where the program runs.</maml:para>
+          <maml:para>The program is resolved as an application only, so no function, alias, or
+script of that name runs; on Windows it must be a console `.exe` or an app
+execution alias for one. A tool whose name resolves to a `.cmd`, `.bat`, or
+`.ps1` shim first, such as `npm`, `pnpm`, or `code`, cannot be named; name the
+console `.exe` the shim starts, when there is one. The program runs once,
+without a shell, with standard input closed, the temporary directory as its
+working directory, `NO_COLOR=1`, and a 5-second deadline. The call fails when
+the program cannot be started, is still running at the deadline, leaves a
+process holding its output, exits with a code other than 0, or writes more than
+1048576 bytes, or nothing but blank text, to standard output. Standard error is
+never the script: a failure quotes its first lines, and a run that succeeds
+with standard error gives one warning.</maml:para>
+          <maml:para>Before any of it runs, the printed text is refused when it does not parse,
+defines a function or filter named `TabExpansion` or `TabExpansion2`, defines a
+`global:` function, or calls neither `Register-ArgumentCompleter` nor
+`Invoke-Expression`. The text then runs once, as one script block dot-sourced
+in a new capture module, with the `Stop` error preference, so any error fails
+the call. In that module `Register-ArgumentCompleter` records each registration
+instead of writing it, and `Set-PSReadLineKeyHandler`,
+`Remove-PSReadLineKeyHandler`, `Set-PSReadLineOption`, `Import-Module`, and
+`Set-Alias` or `New-Alias` with `-Scope Global` do nothing, with one warning for
+each of them called. Afterwards the recorder, those commands, and the `Stop`
+preference are removed from the module, so the captured completers run under
+the session's preference and reach the real commands at each tab press. When
+the text fails, the process environment variables it set or removed are put
+back as they were; anything else it did stays. The script must register at
+least one completer.</maml:para>
+          <maml:para>Under `-WhatIf` the program does not run, so the targets it would register are
+unknown until it runs; a string or a program that would be refused is refused
+under `-WhatIf` too.</maml:para>
+        </maml:description>
+        <command:parameterValue required="true" variableLength="true">System.String</command:parameterValue>
+        <dev:type>
+          <maml:name>System.String</maml:name>
         </dev:type>
       </command:parameter>
       <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="true (ByValue)" position="Named" aliases="none">
@@ -2785,7 +2932,9 @@ object that has only one of them names the target whose runtime key is that
 key, apart from letter case, whether or not it is registered. Such an object
 is rejected while a registered target of its kind has the key under a name
 that the lowercasing merged into it, such as a name spelled with the Kelvin
-sign (U+212A) for a key spelled with the letter k.</maml:para>
+sign (U+212A) for a key spelled with the letter k. A record that carries a
+`Generator` is not carried as trusted: the record built from its script block
+is no generator's, so its `Generator` is empty and `Trusted` is `False`.</maml:para>
         </maml:description>
         <command:parameterValue required="true" variableLength="true">System.Object[]</command:parameterValue>
         <dev:type>
@@ -2840,7 +2989,9 @@ registrations.</maml:para>
         <maml:description>
           <maml:para>Returns the managed registration records that were created or reused. A
 reused record keeps its own `ScriptPath` and `Trusted` values; those of the
-input are not applied to it.</maml:para>
+input are not applied to it. With `-FromGenerator` the records are written in
+`-CommandName` order, and a target that was already registered from the same
+generator with the same completer text returns its existing record.</maml:para>
         </maml:description>
         <dev:type>
           <maml:name>System.Management.Automation.SwitchParameter</maml:name>
@@ -2984,6 +3135,19 @@ Get-Completer -State Failed | Reset-Completer
           <maml:para>&#x80;</maml:para>
           <maml:para>Retries every lazy registration whose script failed to load, after the scripts
 have been fixed.</maml:para>
+        </maml:introduction>
+        <dev:code />
+        <dev:remarks />
+      </command:example>
+      <command:example>
+        <maml:title>--------- EXAMPLE 5 ---------</maml:title>
+        <maml:introduction>
+          <maml:para>```PowerShell
+Register-Completer -CommandName rustup -FromGenerator 'rustup completions powershell'
+```</maml:para>
+          <maml:para>&#x80;</maml:para>
+          <maml:para>Runs `rustup` once, runs the completion script it prints in a capture module,
+and registers its native completer for `rustup` as a managed, trusted record.</maml:para>
         </maml:introduction>
         <dev:code />
         <dev:remarks />

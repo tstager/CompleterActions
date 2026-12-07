@@ -186,7 +186,17 @@ function Export-CompleterSet
         {
             if (-not $inputRequested)
             {
-                $records.AddRange([psobject[]] @(Get-Completer -State Active, Pending, Failed, Stale | Where-Object { $_.PSObject.Properties['ScriptPath'] -and -not [string]::IsNullOrWhiteSpace([string] $_.ScriptPath) }))
+                $managedRecords = @(Get-Completer -State Active, Pending, Failed, Stale)
+
+                foreach ($managedRecord in $managedRecords)
+                {
+                    if (-not [string]::IsNullOrEmpty($managedRecord.Generator))
+                    {
+                        Write-Warning -Message "The completer '$($managedRecord.RuntimeKey)' was registered from the generator '$($managedRecord.Generator)' and has no script file, so it is not in the set."
+                    }
+                }
+
+                $records.AddRange([psobject[]] @($managedRecords | Where-Object { $_.PSObject.Properties['ScriptPath'] -and -not [string]::IsNullOrWhiteSpace([string] $_.ScriptPath) }))
             }
             elseif ($records.Count -eq 0)
             {
@@ -243,6 +253,13 @@ function Export-CompleterSet
 
                 if ($null -eq $scriptPath)
                 {
+                    $generatorProperty = $record.PSObject.Properties['Generator']
+
+                    if ($null -ne $generatorProperty -and -not [string]::IsNullOrEmpty([string] $generatorProperty.Value))
+                    {
+                        throw "The completer '$($record.RuntimeKey)' was registered from the generator '$($generatorProperty.Value)'. A completer set holds script files; save the generator's output to a file and register that file to put it in a set."
+                    }
+
                     throw 'InputObject must expose the script it came from through a ScriptPath or SourcePath property; registrations created from an in-memory script block cannot be exported to a set.'
                 }
 

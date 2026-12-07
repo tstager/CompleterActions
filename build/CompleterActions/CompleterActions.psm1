@@ -79,7 +79,17 @@ function Export-CompleterSet
         {
             if (-not $inputRequested)
             {
-                $records.AddRange([psobject[]] @(Get-Completer -State Active, Pending, Failed, Stale | Where-Object { $_.PSObject.Properties['ScriptPath'] -and -not [string]::IsNullOrWhiteSpace([string] $_.ScriptPath) }))
+                $managedRecords = @(Get-Completer -State Active, Pending, Failed, Stale)
+
+                foreach ($managedRecord in $managedRecords)
+                {
+                    if (-not [string]::IsNullOrEmpty($managedRecord.Generator))
+                    {
+                        Write-Warning -Message "The completer '$($managedRecord.RuntimeKey)' was registered from the generator '$($managedRecord.Generator)' and has no script file, so it is not in the set."
+                    }
+                }
+
+                $records.AddRange([psobject[]] @($managedRecords | Where-Object { $_.PSObject.Properties['ScriptPath'] -and -not [string]::IsNullOrWhiteSpace([string] $_.ScriptPath) }))
             }
             elseif ($records.Count -eq 0)
             {
@@ -136,6 +146,13 @@ function Export-CompleterSet
 
                 if ($null -eq $scriptPath)
                 {
+                    $generatorProperty = $record.PSObject.Properties['Generator']
+
+                    if ($null -ne $generatorProperty -and -not [string]::IsNullOrEmpty([string] $generatorProperty.Value))
+                    {
+                        throw "The completer '$($record.RuntimeKey)' was registered from the generator '$($generatorProperty.Value)'. A completer set holds script files; save the generator's output to a file and register that file to put it in a set."
+                    }
+
                     throw 'InputObject must expose the script it came from through a ScriptPath or SourcePath property; registrations created from an in-memory script block cannot be exported to a set.'
                 }
 
@@ -1409,6 +1426,7 @@ function Register-Completer
         [Parameter(Mandatory, ParameterSetName = 'CommandParameter', ValueFromPipelineByPropertyName)]
         [Parameter(ParameterSetName = 'LazyPath')]
         [Parameter(ParameterSetName = 'LazyLiteralPath')]
+        [Parameter(Mandatory, ParameterSetName = 'Generator')]
         [ValidateNotNullOrEmpty()]
         [string[]] $CommandName,
 
@@ -1445,6 +1463,11 @@ function Register-Completer
         [Parameter(ParameterSetName = 'LazyLiteralPath')]
         [switch] $Trusted,
 
+        # Not validated here, so an empty string gets the generator rule's text.
+        [Parameter(Mandatory, ParameterSetName = 'Generator')]
+        [AllowEmptyString()]
+        [string] $FromGenerator,
+
         [Parameter()]
         [switch] $Force,
 
@@ -1454,6 +1477,144 @@ function Register-Completer
 
     process
     {
+        if ($PSCmdlet.ParameterSetName -eq 'Generator')
+        {
+            try
+            {
+                $command = ConvertTo-CompleterGeneratorCommand -Generator $FromGenerator
+                $application = Resolve-CompleterGeneratorApplication -Name $command.Program
+                Write-Verbose -Message "Resolved '$($command.Program)' to the application '$($application.Path)'."
+                $commandLine = (@($application.Path) + $command.Arguments) -join ' '
+
+                if (-not $PSCmdlet.ShouldProcess($CommandName -join ', ', "Register completers from the output of '$commandLine'"))
+                {
+                    return
+                }
+
+                $run = Invoke-CompleterGenerator -Application $application -Arguments $command.Arguments
+                Write-Verbose -Message "Ran '$commandLine': exit $($run.ExitCode), $($run.Bytes) bytes, $($run.ElapsedMilliseconds) ms."
+                Assert-CompleterGeneratorScript -Text $run.Text
+                $session = Import-CompleterScriptDefinition -Text $run.Text -Generator $FromGenerator
+
+                # Every registration the script made, natives first, each with the native
+                # name it registers or none; the engine keeps the last block a name gets.
+                $nativeBlocks = @{}
+                $nativeItems = [System.Collections.Generic.List[psobject]]::new()
+                $otherItems = [System.Collections.Generic.List[psobject]]::new()
+
+                foreach ($definition in $session.Definitions)
+                {
+                    switch ($definition.Kind)
+                    {
+                        'Native'
+                        {
+                            foreach ($name in $definition.CommandName)
+                            {
+                                $nativeBlocks[$name] = $definition.ScriptBlock
+                                $nativeItems.Add([pscustomobject] @{ Text = "'$name'"; Name = $name })
+                            }
+                        }
+                        'Parameter'
+                        {
+                            foreach ($name in $definition.CommandName)
+                            {
+                                foreach ($parameterName in $definition.ParameterName)
+                                {
+                                    $otherItems.Add([pscustomobject] @{ Text = "'$name' / '$parameterName' (parameter)"; Name = $null })
+                                }
+                            }
+                        }
+                        'EveryCommandParameter'
+                        {
+                            foreach ($parameterName in $definition.ParameterName)
+                            {
+                                $otherItems.Add([pscustomobject] @{ Text = "'$parameterName' (every command)"; Name = $null })
+                            }
+                        }
+                        default
+                        {
+                            $otherItems.Add([pscustomobject] @{ Text = '(native fallback)'; Name = $null })
+                        }
+                    }
+                }
+
+                $items = @($nativeItems) + @($otherItems)
+                Write-Verbose -Message "Captured $($items.Count) registrations from the output of '$FromGenerator': $($items.Text -join ', ')."
+
+                # An ordered dictionary matches its keys as the runtime compares its keys,
+                # ordinally ignoring case, and keeps the spelling -CommandName gives first.
+                $selectedBlocks = [ordered] @{}
+
+                foreach ($name in $CommandName)
+                {
+                    if ($selectedBlocks.Contains($name))
+                    {
+                        continue
+                    }
+
+                    if (-not $nativeBlocks.ContainsKey($name))
+                    {
+                        throw "The script the generator printed does not register a native completer for '$name'. It registers: $($items.Text -join ', ')."
+                    }
+
+                    $selectedBlocks[$name] = $nativeBlocks[$name]
+                }
+
+                foreach ($item in $items)
+                {
+                    if ($null -eq $item.Name -or -not $selectedBlocks.Contains($item.Name))
+                    {
+                        Write-Verbose -Message "The generator '$FromGenerator' also registers $($item.Text), which -CommandName does not name, so it was not registered."
+                    }
+                }
+
+                $registrations = @(
+                    foreach ($entry in $selectedBlocks.GetEnumerator())
+                    {
+                        New-CompleterRegistrationRecord -Target (Resolve-CompleterTarget -CommandName $entry.Key -Native) -ScriptBlock $entry.Value -Source 'Managed' -ImportModule $session.Module -State 'Active' -Trusted -Generator $FromGenerator
+                    }
+                )
+
+                # Every target is checked before any is written, and the batch is one write.
+                $conflicts = @(Resolve-CompleterRegistrationConflict -Registration $registrations -Force:$Force)
+
+                foreach ($conflict in $conflicts)
+                {
+                    if ($null -ne $conflict.Problem)
+                    {
+                        throw $conflict.Problem
+                    }
+                }
+
+                $storedRegistrations = @(Add-CompleterRegistration -Registration $registrations -Conflict $conflicts)
+
+                for ($index = 0; $index -lt $registrations.Count; $index++)
+                {
+                    $key = $registrations[$index].RuntimeKey
+
+                    if ($conflicts[$index].IsExisting)
+                    {
+                        Write-Verbose -Message "'$key' is already registered from the generator '$FromGenerator'."
+                    }
+                    else
+                    {
+                        Write-Verbose -Message "Registered '$key' from the generator '$FromGenerator'."
+                    }
+
+                    if ($PassThru)
+                    {
+                        $PSCmdlet.WriteObject((Copy-CompleterRegistration -Registration $storedRegistrations[$index]))
+                    }
+                }
+            }
+            catch
+            {
+                throw "Failed to register completers from the generator '$FromGenerator'. $($_.Exception.Message)"
+            }
+
+            return
+        }
+
         $resolvedInputs = @()
         $isLazy = $PSCmdlet.ParameterSetName -in 'LazyPath', 'LazyLiteralPath'
 
@@ -1462,6 +1623,18 @@ function Register-Completer
             if ($PSCmdlet.ParameterSetName -eq 'InputObject')
             {
                 $resolvedInputs = @($InputObject | Resolve-CompleterInputObject -RequireScriptBlock)
+
+                # A generator's record is trusted because its generator ran; the record
+                # built from its script block is no generator's.
+                foreach ($resolvedInput in $resolvedInputs)
+                {
+                    $generatorProperty = $resolvedInput.InputObject.PSObject.Properties['Generator']
+
+                    if ($null -ne $generatorProperty -and -not [string]::IsNullOrEmpty([string] $generatorProperty.Value))
+                    {
+                        $resolvedInput.Trusted = $false
+                    }
+                }
             }
             elseif ($isLazy)
             {
@@ -1755,6 +1928,12 @@ function Reset-Completer
                 elseif ($managedState -eq 'Stale')
                 {
                     "The module-managed completer registration for '$runtimeKey' is stale. Use Register-Completer -Force to register it again."
+                }
+                elseif (-not [string]::IsNullOrEmpty($managedRegistration.Generator))
+                {
+                    $generator = $managedRegistration.Generator
+                    $names = @((Get-ManagedCompleterRegistrationTable).Values | Where-Object { [string]::Equals($_.Generator, $generator, [System.StringComparison]::Ordinal) } | ForEach-Object -MemberName CommandName)
+                    "The completer registration '$runtimeKey' was registered from the generator '$generator', so there is no script to reload. Run Register-Completer -CommandName $($names -join ', ') -FromGenerator '$(ConvertTo-CompleterSingleQuotedText -Value $generator)' -Force to run the generator again."
                 }
                 elseif ([string]::IsNullOrWhiteSpace($managedRegistration.ScriptPath))
                 {
@@ -9241,6 +9420,11 @@ A record is lazy when its State is 'Pending'. A lazy record describes the
 same completer as a managed record that loads, or already loaded, the same
 script under the same tier: a Pending record, or an imported record.
 
+A record from a generator, one with a Generator, describes the same completer
+as a managed record with the same Generator and the same ScriptText, both
+compared ordinally. Each run of a generator binds its script blocks to a new
+capture module, so this is the only way a second run is the same completer.
+
 An eager record describes the same completer when it holds the very same
 script block, or a script block with exactly the same text, compared case
 sensitively, with the same ScriptPath and tier, defined in the same file and
@@ -9266,7 +9450,9 @@ one as the managed and runtime registration, so repeating a target within one
 call reuses or replaces the first registration exactly as two calls would.
 Register-Completer resolves one record at a time, after the
 earlier targets of its call have been written, and throws the reported
-problem; Resolve-CompleterSetRegistration resolves an entry's records together and
+problem, except with -FromGenerator, which resolves its targets together and
+throws the first problem before any is written;
+Resolve-CompleterSetRegistration resolves an entry's records together and
 collects the problems, so a completer set is validated against the same rules
 its registrations are held to.
 
@@ -9383,6 +9569,11 @@ function Resolve-CompleterRegistrationConflict
                     $isExisting = if ($registrationItem.State -eq 'Pending')
                     {
                         $isSameScript -and ($existingManagedRegistration.State -eq 'Pending' -or $isExistingImported)
+                    }
+                    elseif (-not [string]::IsNullOrEmpty($registrationItem.Generator))
+                    {
+                        [string]::Equals($existingManagedRegistration.Generator, $registrationItem.Generator, [System.StringComparison]::Ordinal) -and
+                            [string]::Equals($existingManagedRegistration.ScriptText, $registrationItem.ScriptText, [System.StringComparison]::Ordinal)
                     }
                     else
                     {
