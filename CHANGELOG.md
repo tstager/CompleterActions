@@ -27,6 +27,11 @@ import; they are listed under Changed.
   passes. The completer is called directly, not through `TabExpansion2`,
   under `$ErrorActionPreference` `Continue`, so an exception the engine
   would swallow is on the record and a non-terminating error is counted.
+  `ResultCount` is the number of output items PowerShell 7.7 turns into
+  matches, and `DiscardedCount` the number it discards: `$null`, and an
+  item that is not a `CompletionResult` and whose text is empty, on which
+  PowerShell 7.4 to 7.6 fail the whole completion, so Tab offers nothing
+  from that completer there. Both counts are the same on every engine.
   A `Pending` target is loaded first, and the load is timed apart from the
   call; a `Stale` or `Failed` target replaced outside the module is called
   through its live entry and reported `Conflicted`. A target that cannot be
@@ -55,7 +60,7 @@ import; they are listed under Changed.
   cannot be named.
 - **`CompleterActions.CompleterMeasurement`.** A new public type, with a
   table view whose columns are `Command`, `Parameter`, `State`, `Load (ms)`,
-  `Elapsed (ms)`, `Results`, and `Error`.
+  `Elapsed (ms)`, `Results`, `Discarded`, and `Error`.
 - **`Generator` on `CompleterActions.CompleterRegistration`.** A string
   property appended after `ScriptText`, which holds the `-FromGenerator`
   string of a generator record, on its `Stale` record too, and is empty on

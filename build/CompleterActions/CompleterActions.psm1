@@ -1093,6 +1093,7 @@ function Measure-Completer
                         }
 
                         $resultCount = 0
+                        $discardedCount = 0
 
                         if ($null -ne $scriptBlock)
                         {
@@ -1114,10 +1115,15 @@ function Measure-Completer
                                 Write-Verbose -Message "'$($registration.RuntimeKey)' wrote an error: $errorRecord"
                             }
 
-                            # An item that is itself a collection is one match, as the engine makes it.
+                            # PowerShell 7.7 discards $null and an item that is not a CompletionResult and whose PSObject.ToString()
+                            # is empty; it makes one match of every other item, a collection included.
                             foreach ($item in $call.Output)
                             {
-                                if ($null -ne $item)
+                                if ($null -eq $item -or ($item -isnot [System.Management.Automation.CompletionResult] -and [string]::IsNullOrEmpty($item.psobject.ToString())))
+                                {
+                                    $discardedCount++
+                                }
+                                else
                                 {
                                     $resultCount++
                                 }
@@ -1138,6 +1144,7 @@ function Measure-Completer
                             LoadMilliseconds    = $loadMilliseconds
                             ElapsedMilliseconds = if ($null -ne $call) { $call.ElapsedMilliseconds } else { $null }
                             ResultCount         = if ($null -ne $call) { $resultCount } else { $null }
+                            DiscardedCount      = if ($null -ne $call) { $discardedCount } else { $null }
                             ErrorCount          = if ($null -ne $call) { $call.Errors.Count } else { 0 }
                             Error               = $errorText
                         }

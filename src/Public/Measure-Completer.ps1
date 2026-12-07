@@ -63,13 +63,15 @@ Measured line per target. Host, warning, information, and verbose output from
 the completer reach their streams, as at the prompt. -ErrorAction applies to
 the command's own errors only.
 
-ResultCount is the number of items the completer wrote that are not $null, an
-item that is itself a collection counting once. For ordinary string and
-CompletionResult output it is the number of matches the engine makes of them.
-It does not show two cases where the prompt shows fewer: on PowerShell 7.4 to
-7.6 a $null item makes the engine fail the whole completion, so Tab completes
-nothing although ResultCount counts the other items, and on 7.7, which skips a
-$null item, an empty string is counted but makes no match. The matches are not
+ResultCount is the number of items the completer wrote that PowerShell 7.7
+turns into matches, an item that is itself a collection counting once.
+DiscardedCount is the number of items PowerShell 7.7 discards: $null, and an
+item that is not a CompletionResult and whose text is empty, such as '' or an
+empty array. Both counts are the same on every engine. A DiscardedCount above 0
+means the completer writes $null or empty items, which PowerShell 7.7 ignores
+and PowerShell 7.4 to 7.6 fail on, so on those engines pressing Tab offers
+nothing from that completer. A completer that ends in a terminating error has
+both counts 0, and one that is not called has both $null. The matches are not
 on the record; Test-CompleterRegistration -TargetOnly shows them.
 ElapsedMilliseconds times the call alone with a high-resolution timer. Each
 target is called once, so the first call of a completer includes the
@@ -135,8 +137,8 @@ line. It needs -InputText.
 CompleterActions.CompleterMeasurement
 Returns one CompleterActions.CompleterMeasurement record per measured target,
 with the State before the call, the line, cursor, and word used, the load and
-call times in milliseconds, the number of results, the number of errors
-written, and the terminating, load, or not-called error.
+call times in milliseconds, the number of results and of discarded items, the
+number of errors written, and the terminating, load, or not-called error.
 
 .EXAMPLE
 PS> Measure-Completer -CommandName git | Sort-Object ElapsedMilliseconds -Descending
@@ -418,6 +420,7 @@ function Measure-Completer
                         }
 
                         $resultCount = 0
+                        $discardedCount = 0
 
                         if ($null -ne $scriptBlock)
                         {
@@ -439,10 +442,15 @@ function Measure-Completer
                                 Write-Verbose -Message "'$($registration.RuntimeKey)' wrote an error: $errorRecord"
                             }
 
-                            # An item that is itself a collection is one match, as the engine makes it.
+                            # PowerShell 7.7 discards $null and an item that is not a CompletionResult and whose PSObject.ToString()
+                            # is empty; it makes one match of every other item, a collection included.
                             foreach ($item in $call.Output)
                             {
-                                if ($null -ne $item)
+                                if ($null -eq $item -or ($item -isnot [System.Management.Automation.CompletionResult] -and [string]::IsNullOrEmpty($item.psobject.ToString())))
+                                {
+                                    $discardedCount++
+                                }
+                                else
                                 {
                                     $resultCount++
                                 }
@@ -463,6 +471,7 @@ function Measure-Completer
                             LoadMilliseconds    = $loadMilliseconds
                             ElapsedMilliseconds = if ($null -ne $call) { $call.ElapsedMilliseconds } else { $null }
                             ResultCount         = if ($null -ne $call) { $resultCount } else { $null }
+                            DiscardedCount      = if ($null -ne $call) { $discardedCount } else { $null }
                             ErrorCount          = if ($null -ne $call) { $call.Errors.Count } else { 0 }
                             Error               = $errorText
                         }

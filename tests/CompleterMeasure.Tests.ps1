@@ -184,7 +184,7 @@ BeforeAll {
         @(
             'catool', 'catool.exe', 'other', 'probetool', 'measurelazy', 'measurelazy2', 'measurethrow', 'measureunregister',
             'measurereregister', 'measurereplaced', 'measureremoved', 'measurediscovered', 'measurethrows', 'measureinner', 'measurestopself', 'measurestoppref',
-            'measurestreams', 'measurecount', 'measurenested', 'measuresleep', 'measurebreak', 'measurecontinue', 'measureerroraction',
+            'measurestreams', 'measurecount', 'measuresleep', 'measurebreak', 'measurecontinue', 'measureerroraction',
             'measurekelvin', $script:KelvinName, $script:FallbackKey
         ) | ForEach-Object { @{ CommandName = $_; CompleterType = 'Native' } }
         @{ CommandName = 'catool'; ParameterName = 'Mode'; CompleterType = 'Parameter' }
@@ -912,6 +912,7 @@ Describe 'Measure-Completer' {
             $records[0].LoadMilliseconds | Should -Not -BeNullOrEmpty
             $records[0].ElapsedMilliseconds | Should -BeNull
             $records[0].ResultCount | Should -BeNull
+            $records[0].DiscardedCount | Should -BeNull
             $records[0].ErrorCount | Should -Be 0
             $failed.State | Should -Be 'Failed'
             $records[0].Error | Should -BeExactly $failed.LoadError
@@ -930,6 +931,7 @@ Describe 'Measure-Completer' {
             $records[0].Error | Should -BeExactly 'The load did not activate the target; it is now unregistered.'
             $records[0].ElapsedMilliseconds | Should -BeNull
             $records[0].ResultCount | Should -BeNull
+            $records[0].DiscardedCount | Should -BeNull
             Get-TestCall -Target 'measureunregister' | Should -BeNullOrEmpty
             Get-Completer -CommandName 'measureunregister' -Native | Should -BeNullOrEmpty
         }
@@ -946,6 +948,7 @@ Describe 'Measure-Completer' {
             $records[0].Error | Should -BeExactly 'The load did not activate the target; it is now Active.'
             $records[0].ElapsedMilliseconds | Should -BeNull
             $records[0].ResultCount | Should -BeNull
+            $records[0].DiscardedCount | Should -BeNull
             Get-TestCall -Target 'measurereregister' | Should -BeNullOrEmpty
             $after.State | Should -Be 'Active'
             $after.ScriptPath | Should -BeNullOrEmpty -Because 'the script block the load registered owns the target now'
@@ -968,6 +971,7 @@ Describe 'Measure-Completer' {
             $records[0].LoadMilliseconds | Should -BeNull
             $records[0].ElapsedMilliseconds | Should -BeNull
             $records[0].ResultCount | Should -BeNull
+            $records[0].DiscardedCount | Should -BeNull
             $after.State | Should -Be 'Failed'
             $after.LoadError | Should -BeExactly $loadError
             @($CompleterMeasureCalls).Count | Should -Be 0
@@ -1028,6 +1032,7 @@ Describe 'Measure-Completer' {
             $records[0].Error | Should -BeExactly 'The managed registration is stale and nothing is registered in the runtime, so there is no completer to call.'
             $records[0].ElapsedMilliseconds | Should -BeNull
             $records[0].ResultCount | Should -BeNull
+            $records[0].DiscardedCount | Should -BeNull
             @($CompleterMeasureCalls).Count | Should -Be 0
         }
 
@@ -1149,6 +1154,7 @@ $records = @($output | Where-Object { $_ -is [CompleterActions.CompleterMeasurem
             $output[0] | Should -BeOfType ([CompleterActions.CompleterMeasurement])
             $output[0].Error | Should -BeExactly $Message
             $output[0].ResultCount | Should -Be 0
+            $output[0].DiscardedCount | Should -Be 0
             $output[0].ErrorCount | Should -Be 0
             $output[0].ElapsedMilliseconds | Should -Not -BeNullOrEmpty
             $measureErrors.Count | Should -Be 0
@@ -1173,30 +1179,53 @@ $records = @($output | Where-Object { $_ -is [CompleterActions.CompleterMeasurem
             @($information | Where-Object { $_.Tags -notcontains 'PSHOST' } | ForEach-Object { "$($_.MessageData)" }) | Should -Be @('information text')
         }
 
-        It 'counts <Count> results for <Name>, as many as the matches TabExpansion2 makes of its output' -TestCases @(
-            @{ Name = 'measurecount'; Count = 3; WritesNull = $true; Completer = { param($wordToComplete, $commandAst, $cursorPosition) 'aa'; [System.Management.Automation.CompletionResult]::new('cc'); 5; $null } }
-            @{ Name = 'measurenested'; Count = 1; WritesNull = $false; Completer = { param($wordToComplete, $commandAst, $cursorPosition) , @('n1', 'n2') } }
+        It 'counts <ResultCount> results and <DiscardedCount> discarded items for <Case>, as PowerShell 7.7 makes matches of them' -TestCases @(
+            @{ Case = "'aa', a CompletionResult, 5, `$null"; ResultCount = 3; DiscardedCount = 1; OlderEngineFailure = [System.NullReferenceException]; Completer = { param($wordToComplete, $commandAst, $cursorPosition) 'aa'; [System.Management.Automation.CompletionResult]::new('cc'); 5; $null } }
+            @{ Case = "the same list with '' appended"; ResultCount = 3; DiscardedCount = 2; OlderEngineFailure = [System.NullReferenceException]; Completer = { param($wordToComplete, $commandAst, $cursorPosition) 'aa'; [System.Management.Automation.CompletionResult]::new('cc'); 5; $null; '' } }
+            @{ Case = "'aa', a CompletionResult, 5, ''"; ResultCount = 3; DiscardedCount = 1; OlderEngineFailure = [System.ArgumentNullException]; Completer = { param($wordToComplete, $commandAst, $cursorPosition) 'aa'; [System.Management.Automation.CompletionResult]::new('cc'); 5; '' } }
+            @{ Case = ",@('n1', 'n2')"; ResultCount = 1; DiscardedCount = 0; OlderEngineFailure = $null; Completer = { param($wordToComplete, $commandAst, $cursorPosition) , @('n1', 'n2') } }
+            @{ Case = 'a completer that writes nothing'; ResultCount = 0; DiscardedCount = 0; OlderEngineFailure = $null; Completer = { param($wordToComplete, $commandAst, $cursorPosition) } }
+            @{ Case = 'throw'; ResultCount = 0; DiscardedCount = 0; OlderEngineFailure = $null; Completer = { param($wordToComplete, $commandAst, $cursorPosition) throw 'boom' } }
+            # The engine's test for an empty item is that its PSObject.ToString() is empty, which neither "$item" nor
+            # $item.ToString() matches for every item.
+            @{ Case = "'zz' and a space"; ResultCount = 2; DiscardedCount = 0; OlderEngineFailure = $null; Completer = { param($wordToComplete, $commandAst, $cursorPosition) 'zz'; ' ' } }
+            @{ Case = "'zz' and an empty array"; ResultCount = 1; DiscardedCount = 1; OlderEngineFailure = [System.ArgumentNullException]; Completer = { param($wordToComplete, $commandAst, $cursorPosition) 'zz'; , @() } }
+            @{ Case = "'zz' and an object whose ToString() is empty"; ResultCount = 1; DiscardedCount = 1; OlderEngineFailure = [System.ArgumentNullException]; Completer = { param($wordToComplete, $commandAst, $cursorPosition) 'zz'; [System.Text.StringBuilder]::new() } }
+            @{ Case = "'zz' and a string whose ToString script method returns ''"; ResultCount = 1; DiscardedCount = 1; OlderEngineFailure = [System.ArgumentNullException]; Completer = { param($wordToComplete, $commandAst, $cursorPosition) 'zz'; 'x' | Add-Member -MemberType ScriptMethod -Name ToString -Value { '' } -Force -PassThru } }
+            @{ Case = "'zz' and a custom object with a property"; ResultCount = 2; DiscardedCount = 0; OlderEngineFailure = $null; Completer = { param($wordToComplete, $commandAst, $cursorPosition) 'zz'; [pscustomobject] @{ a = 1 } } }
         ) {
-            param($Name, $Count, $WritesNull, $Completer)
+            param($Case, $ResultCount, $DiscardedCount, $OlderEngineFailure, $Completer)
 
-            $null = Register-Completer -CommandName $Name -Native -ScriptBlock $Completer
+            $null = Register-Completer -CommandName 'measurecount' -Native -ScriptBlock $Completer
 
-            $records = @(Measure-Completer -CommandName $Name -Native)
+            $records = @(Measure-Completer -CommandName 'measurecount' -Native)
 
-            $records[0].ResultCount | Should -Be $Count
+            $records.Count | Should -Be 1
+            $records[0].ResultCount | Should -Be $ResultCount
+            $records[0].DiscardedCount | Should -Be $DiscardedCount
 
-            # Before 7.7 the engine reads each item of a completer's output without a null check, so a $null item fails the whole
-            # completion. Check 10's equality cannot hold there: this branch records the engine's failure, a deviation from check 10
-            # reported to the owner as a spec defect, not a pass of it.
-            if ($WritesNull -and [version]::new($PSVersionTable.PSVersion.Major, $PSVersionTable.PSVersion.Minor) -lt [version] '7.7')
+            # A native completer that makes no match falls back to file names, so the engine completes in an empty directory.
+            $emptyDirectory = New-Item -ItemType Directory -Path (Join-Path -Path $TestDrive -ChildPath 'measurecount') -Force
+            Push-Location -LiteralPath $emptyDirectory.FullName
+
+            try
             {
-                $thrown = { TabExpansion2 -InputScript "$Name " -CursorColumn ($Name.Length + 1) } | Should -Throw -PassThru
-                $thrown.Exception.GetBaseException() | Should -BeOfType ([System.NullReferenceException])
+                # PowerShell 7.4 to 7.6 read each item's BaseObject without a null check and make a CompletionResult, which refuses
+                # empty text, of every other item, outside the try of CommandCompletion.CompleteInput, so a $null or an empty item
+                # fails the whole completion.
+                if ($null -ne $OlderEngineFailure -and [version]::new($PSVersionTable.PSVersion.Major, $PSVersionTable.PSVersion.Minor) -lt [version] '7.7')
+                {
+                    $thrown = { TabExpansion2 -InputScript 'measurecount ' -CursorColumn 13 } | Should -Throw -PassThru
+                    $thrown.Exception.GetBaseException() | Should -BeOfType $OlderEngineFailure
+                }
+                else
+                {
+                    @((TabExpansion2 -InputScript 'measurecount ' -CursorColumn 13).CompletionMatches).Count | Should -Be $ResultCount
+                }
             }
-            else
+            finally
             {
-                $engineMatches = @((TabExpansion2 -InputScript "$Name " -CursorColumn ($Name.Length + 1)).CompletionMatches)
-                $engineMatches.Count | Should -Be $Count
+                Pop-Location
             }
         }
 

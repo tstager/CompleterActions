@@ -1212,8 +1212,8 @@ MEASURING A COMPLETER WITH MEASURE-COMPLETER
     failing: it calls each registered completer of the targets you name
     once, the way the engine does, and returns one
     `CompleterActions.CompleterMeasurement` record per target with the
-    state, the time the call took, the number of results, the number of
-    errors it wrote, and the error that stopped it:
+    state, the time the call took, the number of results and of discarded
+    items, the number of errors it wrote, and the error that stopped it:
 
         Measure-Completer -CommandName git |
             Sort-Object ElapsedMilliseconds -Descending
@@ -1224,13 +1224,19 @@ MEASURING A COMPLETER WITH MEASURE-COMPLETER
     a completer raises:
 
         Get-Completer -State Active, Pending | Measure-Completer |
-            Where-Object { $_.Error -or $_.ResultCount -eq 0 }
+            Where-Object {
+                $_.Error -or $_.ResultCount -eq 0 -or $_.DiscardedCount -gt 0
+            }
 
-    This filter misses a completer that writes `$null` or an empty string
-    among its results. `ResultCount` counts the other items, but on
-    PowerShell 7.4 to 7.6 a `$null` item makes the whole completion fail, so
-    Tab completes nothing, and on 7.7 an empty string makes no match.
-    `Test-CompleterRegistration` goes through the engine, so it sees both.
+    `ResultCount` is the number of items the completer wrote that
+    PowerShell 7.7 turns into matches, an item that is itself a collection
+    counting once. `DiscardedCount` is the number of items PowerShell 7.7
+    discards: `$null`, and an item that is not a `CompletionResult` and
+    whose text is empty, such as `''` or an empty array. Both counts are the
+    same on every engine. A `DiscardedCount` above 0 means the completer
+    writes `$null` or empty items, which PowerShell 7.7 ignores and
+    PowerShell 7.4 to 7.6 fail on, so on those engines pressing Tab offers
+    nothing from that completer.
 
     The two run the completer differently. `Test-CompleterRegistration` goes
     through `TabExpansion2`, as a Tab press does, so it sees what the engine

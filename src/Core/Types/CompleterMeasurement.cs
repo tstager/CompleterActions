@@ -66,10 +66,19 @@ public sealed class CompleterMeasurement
     public double? ElapsedMilliseconds { get; set; }
 
     /// <summary>
-    /// The number of items the completer returned that are not <see langword="null"/>, an item that
-    /// is itself a collection counting once; <see langword="null"/> when the completer was not called.
+    /// The number of items the completer returned that PowerShell 7.7 turns into matches: every item
+    /// that <see cref="DiscardedCount"/> does not count, an item that is itself a collection counting
+    /// once; <see langword="null"/> when the completer was not called.
     /// </summary>
     public int? ResultCount { get; set; }
+
+    /// <summary>
+    /// The number of items the completer returned that PowerShell 7.7 discards: <see langword="null"/>,
+    /// and an item that is not a <see cref="System.Management.Automation.CompletionResult"/> and whose
+    /// text is empty, which PowerShell 7.4 to 7.6 fail the whole completion on; <see langword="null"/>
+    /// when the completer was not called, exactly when <see cref="ResultCount"/> is.
+    /// </summary>
+    public int? DiscardedCount { get; set; }
 
     /// <summary>The number of non-terminating errors the completer wrote.</summary>
     public int ErrorCount { get; set; }

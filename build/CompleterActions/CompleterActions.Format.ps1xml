@@ -90,6 +90,10 @@
                         <Alignment>Right</Alignment>
                     </TableColumnHeader>
                     <TableColumnHeader>
+                        <Label>Discarded</Label>
+                        <Alignment>Right</Alignment>
+                    </TableColumnHeader>
+                    <TableColumnHeader>
                         <Label>Error</Label>
                     </TableColumnHeader>
                 </TableHeaders>
@@ -113,6 +117,9 @@
                             </TableColumnItem>
                             <TableColumnItem>
                                 <PropertyName>ResultCount</PropertyName>
+                            </TableColumnItem>
+                            <TableColumnItem>
+                                <PropertyName>DiscardedCount</PropertyName>
                             </TableColumnItem>
                             <TableColumnItem>
                                 <PropertyName>Error</PropertyName>

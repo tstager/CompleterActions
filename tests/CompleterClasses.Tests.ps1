@@ -41,7 +41,8 @@ Describe 'Completer public types' {
             TypeName   = 'CompleterActions.CompleterMeasurement'
             Properties = @(
                 'Key', 'RuntimeKey', 'CommandName', 'ParameterName', 'IsNative', 'CompleterType', 'State', 'InputText',
-                'CursorPosition', 'WordToComplete', 'LoadMilliseconds', 'ElapsedMilliseconds', 'ResultCount', 'ErrorCount', 'Error'
+                'CursorPosition', 'WordToComplete', 'LoadMilliseconds', 'ElapsedMilliseconds', 'ResultCount', 'DiscardedCount', 'ErrorCount',
+                'Error'
             )
         }
     ) {
@@ -83,7 +84,7 @@ Describe 'Completer public types' {
         }
     }
 
-    It 'types the CompleterMeasurement properties and defaults the two times and the result count to null' {
+    It 'types the CompleterMeasurement properties and defaults the two times and the two counts to null' {
         $type = [CompleterActions.CompleterMeasurement]
         $expectedTypes = @{
             Key                 = [string]
@@ -99,6 +100,7 @@ Describe 'Completer public types' {
             LoadMilliseconds    = [Nullable[double]]
             ElapsedMilliseconds = [Nullable[double]]
             ResultCount         = [Nullable[int]]
+            DiscardedCount      = [Nullable[int]]
             ErrorCount          = [int]
             Error               = [string]
         }
@@ -115,6 +117,7 @@ Describe 'Completer public types' {
         $instance.LoadMilliseconds | Should -BeNull
         $instance.ElapsedMilliseconds | Should -BeNull
         $instance.ResultCount | Should -BeNull
+        $instance.DiscardedCount | Should -BeNull
         $instance.ErrorCount | Should -Be 0
         $instance.CursorPosition | Should -Be 0
     }
@@ -127,6 +130,7 @@ Describe 'Completer public types' {
                 State               = 'Active'
                 ElapsedMilliseconds = 12.3456
                 ResultCount         = 3
+                DiscardedCount      = 1
             }
             [CompleterActions.CompleterMeasurement] @{
                 CommandName      = 'Test-MeasuredTool'
@@ -146,11 +150,11 @@ Describe 'Completer public types' {
         }
 
         $lines | Should -HaveCount 4
-        $lines[0] | Should -Match '^\s*Command\s+Parameter\s+State\s+Load \(ms\)\s+Elapsed \(ms\)\s+Results\s+Error\s*$'
-        $lines[2] | Should -Match '^Test-MeasuredTool\s+Active\s+12\.35\s+3\s*$'
+        $lines[0] | Should -Match '^\s*Command\s+Parameter\s+State\s+Load \(ms\)\s+Elapsed \(ms\)\s+Results\s+Discarded\s+Error\s*$'
+        $lines[2] | Should -Match '^Test-MeasuredTool\s+Active\s+12\.35\s+3\s+1\s*$'
         $lines[3] | Should -Match '^Test-MeasuredTool\s+Name\s+Pending\s+120\.50\s+boom\s*$'
-        @(foreach ($label in 'Load (ms)', 'Elapsed (ms)', 'Results') { & $cellUnder $lines[2] $label }) | Should -Be @('', '12.35', '3')
-        @(foreach ($label in 'Load (ms)', 'Elapsed (ms)', 'Results') { & $cellUnder $lines[3] $label }) | Should -Be @('120.50', '', '')
+        @(foreach ($label in 'Load (ms)', 'Elapsed (ms)', 'Results', 'Discarded') { & $cellUnder $lines[2] $label }) | Should -Be @('', '12.35', '3', '1')
+        @(foreach ($label in 'Load (ms)', 'Elapsed (ms)', 'Results', 'Discarded') { & $cellUnder $lines[3] $label }) | Should -Be @('120.50', '', '', '')
     }
 
     It 'defines the CompleterState and CompleterType enums with the roadmap values and integer order' {
