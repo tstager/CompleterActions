@@ -1236,7 +1236,9 @@ MEASURING A COMPLETER WITH MEASURE-COMPLETER
     same on every engine. A `DiscardedCount` above 0 means the completer
     writes `$null` or empty items, which PowerShell 7.7 ignores and
     PowerShell 7.4 to 7.6 fail on, so on those engines pressing Tab offers
-    nothing from that completer.
+    nothing from that completer. When every item is discarded, PowerShell
+    7.7 falls back as it does for a completer that writes nothing, for
+    example to file names, unless the only item is `$null` or `''`.
 
     The two run the completer differently. `Test-CompleterRegistration` goes
     through `TabExpansion2`, as a Tab press does, so it sees what the engine

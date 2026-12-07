@@ -1160,6 +1160,26 @@ $records = @($output | Where-Object { $_ -is [CompleterActions.CompleterMeasurem
             $measureErrors.Count | Should -Be 0
         }
 
+        It 'counts an item whose text cannot be taken as a result and writes nothing to the caller''s error stream' {
+            $null = Register-Completer -CommandName 'measuretostring' -Native -ScriptBlock {
+                param($wordToComplete, $commandAst, $cursorPosition)
+
+                'ok'
+                [pscustomobject] @{} | Add-Member -MemberType ScriptMethod -Name ToString -Value { throw 'tostring boom' } -Force -PassThru
+                $null
+            }
+
+            $output = @(Measure-Completer -CommandName 'measuretostring' -Native -ErrorAction Continue -ErrorVariable measureErrors 2>&1)
+
+            $output.Count | Should -Be 1
+            $output[0] | Should -BeOfType ([CompleterActions.CompleterMeasurement])
+            $output[0].ResultCount | Should -Be 2
+            $output[0].DiscardedCount | Should -Be 1
+            $output[0].ErrorCount | Should -Be 0
+            $output[0].Error | Should -BeExactly ''
+            $measureErrors.Count | Should -Be 0
+        }
+
         It 'lets host, warning, and information output of the completer reach their streams' {
             $null = Register-Completer -CommandName 'measurestreams' -Native -ScriptBlock {
                 param($wordToComplete, $commandAst, $cursorPosition)

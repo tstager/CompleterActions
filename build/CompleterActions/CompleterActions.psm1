@@ -1116,18 +1116,37 @@ function Measure-Completer
                             }
 
                             # PowerShell 7.7 discards $null and an item that is not a CompletionResult and whose PSObject.ToString()
-                            # is empty; it makes one match of every other item, a collection included.
-                            foreach ($item in $call.Output)
-                            {
-                                if ($null -eq $item -or ($item -isnot [System.Management.Automation.CompletionResult] -and [string]::IsNullOrEmpty($item.psobject.ToString())))
+                            # is empty; it makes one match of every other item, a collection included. An item whose text cannot be
+                            # taken is not empty, so it counts as a result. The loop is the first of two commands in a pipeline, as
+                            # Invoke-CompleterMeasuredCall runs the call, so the error of such an item, caught here, is not added to
+                            # the caller's -ErrorVariable.
+                            . {
+                                foreach ($item in $call.Output)
                                 {
-                                    $discardedCount++
+                                    $isDiscarded = $null -eq $item
+
+                                    if (-not $isDiscarded -and $item -isnot [System.Management.Automation.CompletionResult])
+                                    {
+                                        try
+                                        {
+                                            $isDiscarded = [string]::IsNullOrEmpty($item.psobject.ToString())
+                                        }
+                                        catch
+                                        {
+                                            $isDiscarded = $false
+                                        }
+                                    }
+
+                                    if ($isDiscarded)
+                                    {
+                                        $discardedCount++
+                                    }
+                                    else
+                                    {
+                                        $resultCount++
+                                    }
                                 }
-                                else
-                                {
-                                    $resultCount++
-                                }
-                            }
+                            } | Out-Null
                         }
 
                         $measurement = [CompleterActions.CompleterMeasurement] @{
