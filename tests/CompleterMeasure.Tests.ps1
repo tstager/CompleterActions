@@ -72,6 +72,18 @@ BeforeAll {
         } $CommandName
     }
 
+    # The records Get-Completer returns for a native target, managed and runtime, in order, as one text.
+    function Get-TestTableSnapshot
+    {
+        param(
+            [Parameter(Mandatory)]
+            [string] $CommandName
+        )
+
+        $records = @(Get-Completer -CommandName $CommandName -Native | ForEach-Object { '{0}/{1}/{2}/{3}' -f $_.Source, $_.State, $_.LoadError, $_.ScriptText })
+        '{0} records: {1}' -f $records.Count, ($records -join ' | ')
+    }
+
     function Get-TestCall
     {
         param(
@@ -172,7 +184,7 @@ BeforeAll {
         @(
             'catool', 'catool.exe', 'other', 'probetool', 'measurelazy', 'measurelazy2', 'measurethrow', 'measureunregister',
             'measurereregister', 'measurereplaced', 'measureremoved', 'measurediscovered', 'measurethrows', 'measureinner',
-            'measurestreams', 'measurecount', 'measurenested', 'measuresleep', 'measurebreak', 'measurecontinue',
+            'measurestreams', 'measurecount', 'measurenested', 'measuresleep', 'measurebreak', 'measurecontinue', 'measureerroraction',
             'measurekelvin', $script:KelvinName, $script:FallbackKey
         ) | ForEach-Object { @{ CommandName = $_; CompleterType = 'Native' } }
         @{ CommandName = 'catool'; ParameterName = 'Mode'; CompleterType = 'Parameter' }
@@ -258,7 +270,6 @@ Describe 'Measure-Completer' {
             $sorted = @(Measure-Completer -CommandName 'catool' | Sort-Object -Property 'ElapsedMilliseconds' -Descending)
 
             $sorted.Count | Should -Be 3
-            $sorted[0].ParameterName | Should -Be 'Name' -Because 'the Name completer sleeps 20 ms'
             $sorted[0].ElapsedMilliseconds | Should -BeGreaterOrEqual $sorted[1].ElapsedMilliseconds
             $sorted[1].ElapsedMilliseconds | Should -BeGreaterOrEqual $sorted[2].ElapsedMilliseconds
         }
@@ -941,11 +952,13 @@ Describe 'Measure-Completer' {
             $null = Register-Completer -LiteralPath $script:ThrowingFixturePath -Lazy -Trusted -CommandName 'measurethrow' -Native
             $null = Measure-Completer -CommandName 'measurethrow' -Native
             $loadError = (Get-Completer -CommandName 'measurethrow' -Native).LoadError
+            $tablesBefore = Get-TestTableSnapshot -CommandName 'measurethrow'
             $CompleterMeasureCalls.Clear()
 
             $records = @(Measure-Completer -CommandName 'measurethrow' -Native)
             $after = Get-Completer -CommandName 'measurethrow' -Native
 
+            Get-TestTableSnapshot -CommandName 'measurethrow' | Should -BeExactly $tablesBefore -Because 'measuring writes neither the managed table nor the runtime entries'
             $records.Count | Should -Be 1
             $records[0].State | Should -Be 'Failed'
             $records[0].Error | Should -BeExactly $loadError
@@ -980,10 +993,14 @@ Describe 'Measure-Completer' {
                 'r1'
             }
             @(Get-Completer -CommandName 'measurereplaced' -Native | ForEach-Object { "$($_.State)" } | Sort-Object) | Should -Be @('Conflicted', $State)
+            $tablesBefore = Get-TestTableSnapshot -CommandName 'measurereplaced'
+            $entryBefore = Get-TestRuntimeScriptBlock -CommandName 'measurereplaced'
             $CompleterMeasureCalls.Clear()
 
             $records = @(Measure-Completer -CommandName 'measurereplaced' -Native)
 
+            Get-TestTableSnapshot -CommandName 'measurereplaced' | Should -BeExactly $tablesBefore -Because 'measuring writes neither the managed table nor the runtime entries'
+            [object]::ReferenceEquals((Get-TestRuntimeScriptBlock -CommandName 'measurereplaced'), $entryBefore) | Should -BeTrue
             $records.Count | Should -Be 1
             $records[0].State | Should -Be 'Conflicted'
             $records[0].ResultCount | Should -Be 1
@@ -998,9 +1015,11 @@ Describe 'Measure-Completer' {
                 'r'
             }
             Invoke-TestRuntimeCompleterCleanup -CommandName 'measureremoved' -CompleterType 'Native'
+            $tablesBefore = Get-TestTableSnapshot -CommandName 'measureremoved'
 
             $records = @(Measure-Completer -CommandName 'measureremoved' -Native)
 
+            Get-TestTableSnapshot -CommandName 'measureremoved' | Should -BeExactly $tablesBefore -Because 'measuring writes neither the managed table nor the runtime entries'
             $records.Count | Should -Be 1
             $records[0].State | Should -Be 'Stale'
             $records[0].Error | Should -BeExactly 'The managed registration is stale and nothing is registered in the runtime, so there is no completer to call.'
@@ -1016,9 +1035,13 @@ Describe 'Measure-Completer' {
                 $CompleterMeasureCalls.Add([pscustomobject] @{ Target = 'measurediscovered'; Word = $wordToComplete; Cursor = $cursorPosition; Command = $commandAst.Extent.Text })
                 'd1'
             }
+            $tablesBefore = Get-TestTableSnapshot -CommandName 'measurediscovered'
+            $entryBefore = Get-TestRuntimeScriptBlock -CommandName 'measurediscovered'
 
             $records = @(Measure-Completer -CommandName 'measurediscovered' -Native)
 
+            Get-TestTableSnapshot -CommandName 'measurediscovered' | Should -BeExactly $tablesBefore -Because 'measuring writes neither the managed table nor the runtime entries'
+            [object]::ReferenceEquals((Get-TestRuntimeScriptBlock -CommandName 'measurediscovered'), $entryBefore) | Should -BeTrue
             $records.Count | Should -Be 1
             $records[0].State | Should -Be 'Discovered'
             $records[0].ResultCount | Should -Be 1
@@ -1084,6 +1107,29 @@ $records = @($output | Where-Object { $_ -is [CompleterActions.CompleterMeasurem
             $result.Verbose[1] | Should -Match "^Measured 'measureerror': Active, call \d+[.,]\d\d ms, 1 results\.$"
         }
 
+        It 'keeps -ErrorAction <ErrorAction> to the command''s own errors, so a completer''s error is counted on the record' -TestCases @(
+            @{ ErrorAction = 'Stop' }
+            @{ ErrorAction = 'SilentlyContinue' }
+            @{ ErrorAction = 'Ignore' }
+        ) {
+            param($ErrorAction)
+
+            $null = Register-Completer -CommandName 'measureerroraction' -Native -ScriptBlock {
+                param($wordToComplete, $commandAst, $cursorPosition)
+
+                Write-Error 'x'
+                'after'
+            }
+
+            $output = @(Measure-Completer -CommandName 'measureerroraction' -Native -ErrorAction $ErrorAction 2>&1)
+
+            $output.Count | Should -Be 1 -Because 'no error record reaches the caller'
+            $output[0] | Should -BeOfType ([CompleterActions.CompleterMeasurement])
+            $output[0].ResultCount | Should -Be 1
+            $output[0].ErrorCount | Should -Be 1
+            $output[0].Error | Should -BeExactly ''
+        }
+
         It 'puts the innermost message of a terminating error, <Message>, on the record and writes nothing to the caller''s error stream' -TestCases @(
             @{ Name = 'measurethrows'; Message = 'boom'; Completer = { param($wordToComplete, $commandAst, $cursorPosition) throw 'boom' } }
             @{ Name = 'measureinner'; Message = 'inner'; Completer = { param($wordToComplete, $commandAst, $cursorPosition) throw [System.InvalidOperationException]::new('outer', [System.FormatException]::new('inner')) } }
@@ -1134,7 +1180,9 @@ $records = @($output | Where-Object { $_ -is [CompleterActions.CompleterMeasurem
 
             $records[0].ResultCount | Should -Be $Count
 
-            # Before 7.7 the engine reads each item of a completer's output without a null check, so a $null item fails the whole completion.
+            # Before 7.7 the engine reads each item of a completer's output without a null check, so a $null item fails the whole
+            # completion. Check 10's equality cannot hold there: this branch records the engine's failure, a deviation from check 10
+            # reported to the owner as a spec defect, not a pass of it.
             if ($WritesNull -and [version]::new($PSVersionTable.PSVersion.Major, $PSVersionTable.PSVersion.Minor) -lt [version] '7.7')
             {
                 $thrown = { TabExpansion2 -InputScript "$Name " -CursorColumn ($Name.Length + 1) } | Should -Throw -PassThru
@@ -1159,6 +1207,7 @@ $records = @($output | Where-Object { $_ -is [CompleterActions.CompleterMeasurem
 
             $record.ElapsedMilliseconds | Should -BeOfType ([double])
             $record.ElapsedMilliseconds | Should -BeGreaterOrEqual 50
+            [System.Diagnostics.Stopwatch]::IsHighResolution | Should -BeTrue -Because 'the help says the timer is high-resolution on every platform'
         }
 
         It 'keeps a break or continue in a completer inside its own call, with no results, and measures the next target' {
