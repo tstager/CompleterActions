@@ -201,11 +201,14 @@ text the script runs through `Invoke-Expression`, which skips every check of the
 printed text, so a labeled `break` or `continue` there that names a loop of the
 caller leaves `Register-Completer` with no error and no output and registers
 nothing, and any program it starts, which is found by ordinary command lookup
-and runs without the output limit, the deadline, or closed standard input;
-files, the registry, the network, processes, and environment variables, apart
-from the restore described under `-FromGenerator`; and whatever the completer
-does at each tab press later. What the text and the capture do in constrained
-language mode was not verified.
+and runs without the output limit, the deadline, or closed standard input; a
+labeled `break` or `continue` in a function or script block that the text
+defines in a loop with that label but calls after the loop has ended, which the
+checks pass, as they cannot tell that call from one inside the loop, and which
+leaves `Register-Completer` in the same way; files, the registry, the network,
+processes, and environment variables, apart from the restore described under
+`-FromGenerator`; and whatever the completer does at each tab press later. What
+the text and the capture do in constrained language mode was not verified.
 
 ## EXAMPLES
 
@@ -405,7 +408,9 @@ defines a function or filter named `TabExpansion` or `TabExpansion2`, defines a
 `global:` function, calls neither `Register-ArgumentCompleter` nor
 `Invoke-Expression`, or holds a `break` or `continue` whose label no loop or
 `switch` around it in the text defines, or whose label is not a literal name,
-which would end or skip a loop of the caller without an error. The text then
+which would end or skip a loop of the caller without an error. A loop is around
+a statement in its body, not in its header, and a `switch` anywhere but in its
+condition, as only there does PowerShell take the jump. The text then
 runs once, as one script block dot-sourced in a new capture module, with the
 `Stop` error preference, so any error fails the call; the preference is
 read-only there, so a text that assigns `$ErrorActionPreference` at its top

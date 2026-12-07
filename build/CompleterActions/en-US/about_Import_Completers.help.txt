@@ -183,7 +183,9 @@ REGISTERING A TOOL'S OWN COMPLETION SCRIPT
        the text defines, or whose label is not a literal name
        (`break $label`). Such a statement would leave the text, or the
        completer at a later Tab press, and end or skip a loop of the caller
-       without an error.
+       without an error. A loop is around a statement in its body, not in
+       its header, and a `switch` anywhere but in its condition, as only
+       there does PowerShell take the jump.
     6. Runs the text once, as one script block dot-sourced in a new capture
        module, with the `Stop` error preference, so any error fails the
        call; the preference is read-only there, so a text that assigns
@@ -256,6 +258,11 @@ REGISTERING A TOOL'S OWN COMPLETION SCRIPT
       caller leaves `Register-Completer` with no error and no output and
       registers nothing (`break` ends the caller's loop, `continue` skips
       the rest of its pass)
+    - a labeled `break` or `continue` in a function or script block that
+      the text defines in a loop with that label but calls after the loop
+      has ended, which the checks pass, as they cannot tell that call from
+      one inside the loop, and which leaves `Register-Completer` in the
+      same way
     - files, the registry, the network, processes, and environment
       variables, apart from the restore after a failed run
     - whatever the completer does at each tab press later: the completers
@@ -1282,17 +1289,22 @@ MEASURING A COMPLETER WITH MEASURE-COMPLETER
     A line where the engine calls no completer is refused. For a parameter
     target that includes three dash forms, each refused for that target
     only: a cursor on a parameter name, `--` and a lone `-` element of the
-    command included; a cursor on a lone dash written as a string, quoted
-    (`"-"`), escaped (`` `- ``), or attached (`-Name:-`); and a cursor on an
-    element after `--`, which ends the parameters (`-- a`, `-Name -- b`).
-    `--` written as the argument of the target's own parameter, directly
-    after it (`-Name --`) or attached to it (`-Name:--`), is the word the
-    engine passes, and it is measured; after another parameter (`-Other --`)
-    it is refused. These rules look at the tokens around the cursor, not at
-    how the engine binds the whole line, so on a longer line the engine can
-    call the completer where they refuse it, such as for `--` that fills a
-    positional parameter (`-Other a --`) or for an element after a `--`
-    attached to another parameter (`-Other:-- -Name a`).
+    command included; a cursor on a lone dash written as a string, spaces
+    around it aside, quoted (`"-"`, `" -"`), escaped (`` `- ``), or
+    attached (`-Name:-`), but not a bare or escaped dash that is an item of
+    an array (`a,-`, ``a,`-``), which the engine passes as the word; and a
+    cursor on an element after `--`, which ends the parameters (`-- a`,
+    `-Name -- b`). `--` written as the argument of the target's own
+    parameter, directly after it (`-Name --`) or attached to it
+    (`-Name:--`), is the word the engine passes, and it is measured; after
+    another parameter (`-Other --`) it is refused. These rules look at the
+    tokens around the cursor, not at how the engine binds the whole line,
+    so on a longer line the engine can call the completer where they refuse
+    it: for `--` or a lone dash written as a string that it binds to a
+    positional parameter, such as `-Other a --` or `-Flag --` for the
+    `-Name` target and `-Name "-"` for the `-Other` target, and for an
+    element after a `--` attached to another parameter
+    (`-Other:-- -Name a`).
 
     The record carries the state before the call. Measuring a `Pending`
     target loads its script, as the first Tab press would, and reports the
@@ -1310,7 +1322,9 @@ MEASURING A COMPLETER WITH MEASURE-COMPLETER
     and still complete nothing at the prompt. No error of the completer
     reaches the caller's error stream or `-ErrorVariable`; `-Verbose`
     writes each one. The errors the completer raises, and those raised
-    while an item's text is taken, are added to `$Error` and left there.
+    while an item's text is taken, are added to `$Error` and left there; a
+    completer ended by `throw`, or by an error a `Stop` preference made
+    terminating, adds two entries, where `TabExpansion2` adds one.
 
     `Measure-Completer` writes neither the runtime completer table nor the
     managed state, apart from the lazy load it triggers, and never touches
