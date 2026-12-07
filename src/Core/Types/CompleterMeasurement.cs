@@ -73,10 +73,12 @@ public sealed class CompleterMeasurement
     public int? ResultCount { get; set; }
 
     /// <summary>
-    /// The number of items the completer returned that PowerShell 7.7 discards: <see langword="null"/>,
-    /// and an item that is not a <see cref="System.Management.Automation.CompletionResult"/> and whose
-    /// text is empty, which PowerShell 7.4 to 7.6 fail the whole completion on; <see langword="null"/>
-    /// when the completer was not called, exactly when <see cref="ResultCount"/> is.
+    /// The number of items the completer returned that PowerShell 7.7 discards: <see langword="null"/>;
+    /// when the completer returned a single item, an item whose base object is the empty string, whatever
+    /// its text; an item that is not a <see cref="System.Management.Automation.CompletionResult"/> and whose
+    /// text is empty, which PowerShell 7.4 to 7.6 fail the whole completion on; and an item whose
+    /// <see cref="object.ToString"/> throws, which every engine fails the completion on.
+    /// <see langword="null"/> when the completer was not called, exactly when <see cref="ResultCount"/> is.
     /// </summary>
     public int? DiscardedCount { get; set; }
 
