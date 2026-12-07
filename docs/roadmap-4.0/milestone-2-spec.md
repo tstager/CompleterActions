@@ -4,7 +4,7 @@ Drafted: 2026-12-05, revised the same day after an independent review and the pl
 Base: main at `66a71e0` (3.1.0 stable, release commit `4079460`, tag v3.1.0; the only change since the tag is `docs/roadmap-4.0.md`)
 Roadmap: `docs/roadmap-4.0.md`, milestone 2, and decisions 2, 3, and 5, all locked. Milestone 3 and the parked `Import-CompleterSet -SkipHashCheck` are out of scope.
 Kind: behaviour spec. It states what the module does after 3.2.0 and how a reader can tell. It does not prescribe helpers, file splits, or commit order; the plan (`docs/roadmap-4.0/milestone-2-plan.md`) does.
-Status: accepted 2026-12-06. The owner answered every question of section 13 on that day, each as recommended, and sections 1 to 12 are written to those answers. The owner also chose to have the roadmap edits of section 10 made in the same commit as this spec.
+Status: accepted 2026-12-06; amended 2026-12-07 by section 14 (the owner's ruling of 2026-12-06 on `ResultCount` and `DiscardedCount`). The owner answered every question of section 13 on that day, each as recommended, and sections 1 to 12 are written to those answers. The owner also chose to have the roadmap edits of section 10 made in the same commit as this spec.
 
 Owner decisions this spec carries:
 
@@ -601,6 +601,33 @@ The owner answered every question as recommended on 2026-12-06. The body is writ
 23. **The roadmap edits of section 10.**
     - Recommendation: in the commit that accepts this spec, as for milestone 1.
     - Alternatives: at the preview release, or by the owner's hand.
+
+## 14. Amendments after acceptance
+
+### 14.1 ResultCount and DiscardedCount (owner's ruling, 2026-12-06; details confirmed the same day)
+
+Found by the first CI run and the whole-branch review. Section 2.3 said `ResultCount` is "the number of matches the engine makes" of the completer's output. That is not true of every engine:
+
+- PowerShell 7.7 discards an output item that is `$null`, and an item that is not a `CompletionResult` and whose text is empty; the rest become matches.
+- PowerShell 7.4 to 7.6 do not discard them. A `$null` item raises a `NullReferenceException` and an empty item an `ArgumentNullException` inside `CommandCompletion.CompleteInput`, outside its `try`, so the whole completion fails and the prompt offers nothing from that completer (engine source, `CompletionCompleters.InvokeScriptArgumentCompleter`, tags v7.4.22, v7.5.13, v7.6.10 against v7.7.0).
+
+The owner ruled that `Measure-Completer` reports this instead of hiding it. These rules replace the "Results" rule of section 2.3, add a row to section 2.5, and replace check 10. Everything else in sections 2 to 13 stands.
+
+1. **`ResultCount`** is the number of output items PowerShell 7.7 turns into matches: every item except those rule 2 counts. An item that is itself a collection still counts once. It is the same number on every engine; it does not imitate an older engine's failure.
+2. **`DiscardedCount`** is the number of output items PowerShell 7.7 discards: `$null`, and an item that is not a `CompletionResult` and whose text is empty. The test for "empty" is the one the v7.7.0 engine source applies, and check 10 holds it to the engine by comparison.
+3. **The record.** `DiscardedCount`, `int?`, sits directly after `ResultCount` and is `$null` exactly when `ResultCount` is (the completer was not called). A completer that ends in a terminating error has `ResultCount` 0 and `DiscardedCount` 0.
+4. **The view** gains a `Discarded` column directly after `Results`, blank when `$null`.
+5. **Help.** The `Measure-Completer` page, its comment help, and the about topic say what the two counts are, and that a `DiscardedCount` above 0 means the completer writes `$null` or empty items, which PowerShell 7.7 ignores and PowerShell 7.4 to 7.6 fail on, so on those engines pressing Tab offers nothing from that completer. No sentence says `ResultCount` is the engine's match count without naming 7.7.
+6. **Nothing else changes:** no warning, no new parameter, no new error, and `ErrorCount` and `Error` are as before.
+
+Check 10 becomes:
+
+10. **Counting.**
+    - `'aa', [CompletionResult]::new('cc'), 5, $null` gives `ResultCount` 3 and `DiscardedCount` 1; the same list with `''` appended gives 3 and 2; `,@('n1', 'n2')` gives 1 and 0; a completer that writes nothing gives 0 and 0; `throw` gives 0 and 0. These hold on every engine.
+    - On PowerShell 7.7 and later, `ResultCount` equals the number of matches `TabExpansion2` returns from the same completer, for each of those lists.
+    - On PowerShell 7.4 to 7.6, `TabExpansion2` throws for the list with `$null` (innermost exception `NullReferenceException`) and for a list with `''` and no `$null` (innermost exception `ArgumentNullException`), and equals `ResultCount` for the lists with neither.
+
+Check 12 gains `DiscardedCount` in the property list after `ResultCount`, and the table header becomes `Command Parameter State Load (ms) Elapsed (ms) Results Discarded Error`.
 
 ## Appendix A. Probes behind this spec
 
