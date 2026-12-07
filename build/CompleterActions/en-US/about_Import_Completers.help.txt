@@ -182,7 +182,9 @@ REGISTERING A TOOL'S OWN COMPLETION SCRIPT
     6. Runs the text once, as one script block dot-sourced in a new capture
        module, with the `Stop` error preference, so any error fails the
        call; the preference is read-only there, so a text that assigns
-       `$ErrorActionPreference` at its top level fails too. There
+       `$ErrorActionPreference` at its top level fails too. An `exit`, or
+       an unlabeled `break` or `continue` at its top level, ends the text
+       there, and what it registered before is captured. There
        `Register-ArgumentCompleter` records each registration instead of
        writing it, and `Set-PSReadLineKeyHandler`,
        `Remove-PSReadLineKeyHandler`, `Set-PSReadLineOption`,
