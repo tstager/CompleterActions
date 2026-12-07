@@ -1419,6 +1419,346 @@ installed versions, when only an older copy is installed.</maml:para>
   </command:command>
   <command:command>
     <command:details>
+      <command:name>Measure-Completer</command:name>
+      <maml:description>
+        <maml:para>Calls the registered completer of each target once, the way the engine does, and reports how long it took, what it returned, and any error it raised.</maml:para>
+      </maml:description>
+      <command:verb>Measure</command:verb>
+      <command:noun>Completer</command:noun>
+    </command:details>
+    <maml:description>
+      <maml:para>Calls the completer script block in each target's live runtime entry directly,
+not through `TabExpansion2`, with the arguments the completion engine would
+pass for the command line, and writes one
+`CompleterActions.CompleterMeasurement` record per target as soon as the
+target is measured. `TabExpansion2` swallows a completer's exception, cannot
+attribute a match to one target or time one, and cannot separate a lazy load
+from the call.
+
+With `-CommandName` alone, each name selects every registration
+`Get-Completer` returns for that command, ignoring case, in `Get-Completer`'s
+order. With `-Native`, `-ParameterName`, or piped objects, the targets are the
+ones `Reset-Completer` takes; every piped object binds `-InputObject`. Targets
+are measured in the order they resolve, and a target already measured in the
+call is skipped, so a `Stale` or `Failed` record and its `Conflicted` twin give
+one measurement.
+
+The line is `-InputText`, or for each target `'&lt;CommandName&gt; '` or
+`'&lt;CommandName&gt; -&lt;ParameterName&gt; '`, with the cursor at the end. It is parsed
+as PowerShell and turned into the word, command, and cursor the engine passes.
+A line where the engine calls no completer fails the call before any target is
+measured. A line that does not run a target, and a cursor on a parameter name
+for a parameter target, fail that target only. Two lines the engine does not
+complete are measured anyway: a line with a binding error, such as
+`-Name a -Name b`, and a cursor in another parameter's argument, such as
+`-Other x` for the `-Name` target. Around a parse error at the cursor, such as
+a comma with nothing before it or a parenthesis left open, a line the engine
+does not complete can be measured, and one it completes can be refused. A
+parameter completer gets the fake bound parameters whose arguments evaluate
+without running code; the engine also evaluates variables and arithmetic,
+which are left out. A line the static binder cannot bind, such as one with two
+parameters given no argument or one positional argument given twice, gives an
+empty table, where the engine passes what it bound.
+
+The completer runs with `$ErrorActionPreference` `Continue` whatever the
+caller's preference, so a non-terminating error is counted on the record
+rather than stopping the call; under a global `Stop` the engine would return
+no matches. A terminating error ends the call and its message is the record's
+`Error`. Neither reaches the caller's error stream.
+
+Measuring a `Pending` target loads its script, as the first tab press would,
+and the target and every `Pending` sibling of the same script become `Active`,
+or the target becomes `Failed`. A `Stale` or `Failed` target whose runtime
+entry was replaced outside the module is measured through the live entry and
+reported `Conflicted`. The command writes neither the runtime completer
+dictionaries nor the managed table itself, and it never touches PSReadLine.</maml:para>
+    </maml:description>
+    <command:syntax>
+      <command:syntaxItem>
+        <maml:name>Measure-Completer</maml:name>
+        <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="false" position="0" aliases="none">
+          <maml:name>CommandName</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">string[]</command:parameterValue>
+          <dev:type>
+            <maml:name>System.String[]</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>InputText</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">string</command:parameterValue>
+          <dev:type>
+            <maml:name>System.String</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>CursorPosition</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">int</command:parameterValue>
+          <dev:type>
+            <maml:name>System.Int32</maml:name>
+          </dev:type>
+        </command:parameter>
+      </command:syntaxItem>
+      <command:syntaxItem>
+        <maml:name>Measure-Completer</maml:name>
+        <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>CommandName</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">string[]</command:parameterValue>
+          <dev:type>
+            <maml:name>System.String[]</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>Native</maml:name>
+          <maml:description />
+          <dev:type>
+            <maml:name>System.Management.Automation.SwitchParameter</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>InputText</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">string</command:parameterValue>
+          <dev:type>
+            <maml:name>System.String</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>CursorPosition</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">int</command:parameterValue>
+          <dev:type>
+            <maml:name>System.Int32</maml:name>
+          </dev:type>
+        </command:parameter>
+      </command:syntaxItem>
+      <command:syntaxItem>
+        <maml:name>Measure-Completer</maml:name>
+        <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>CommandName</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">string[]</command:parameterValue>
+          <dev:type>
+            <maml:name>System.String[]</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>ParameterName</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">string[]</command:parameterValue>
+          <dev:type>
+            <maml:name>System.String[]</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>InputText</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">string</command:parameterValue>
+          <dev:type>
+            <maml:name>System.String</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>CursorPosition</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">int</command:parameterValue>
+          <dev:type>
+            <maml:name>System.Int32</maml:name>
+          </dev:type>
+        </command:parameter>
+      </command:syntaxItem>
+      <command:syntaxItem>
+        <maml:name>Measure-Completer</maml:name>
+        <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="true (ByValue)" position="named" aliases="none">
+          <maml:name>InputObject</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">Object[]</command:parameterValue>
+          <dev:type>
+            <maml:name>System.Object[]</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>InputText</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">string</command:parameterValue>
+          <dev:type>
+            <maml:name>System.String</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>CursorPosition</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">int</command:parameterValue>
+          <dev:type>
+            <maml:name>System.Int32</maml:name>
+          </dev:type>
+        </command:parameter>
+      </command:syntaxItem>
+    </command:syntax>
+    <command:parameters>
+      <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="false" position="0" aliases="none">
+        <maml:name>CommandName</maml:name>
+        <maml:description>
+          <maml:para>Specifies one or more command names. Alone, each name selects every
+registration `Get-Completer` returns for the command, ignoring case; with
+`-Native` or `-ParameterName` it names those targets.</maml:para>
+        </maml:description>
+        <command:parameterValue required="true" variableLength="true">System.String[]</command:parameterValue>
+        <dev:type>
+          <maml:name>System.String[]</maml:name>
+        </dev:type>
+      </command:parameter>
+      <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="Named" aliases="none">
+        <maml:name>CursorPosition</maml:name>
+        <maml:description>
+          <maml:para>The zero-based cursor position within `InputText`. The default is the end of
+the line. It needs `-InputText`, because the default line differs for each
+target.</maml:para>
+        </maml:description>
+        <command:parameterValue required="true" variableLength="true">System.Int32</command:parameterValue>
+        <dev:type>
+          <maml:name>System.Int32</maml:name>
+        </dev:type>
+      </command:parameter>
+      <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="true (ByValue)" position="Named" aliases="none">
+        <maml:name>InputObject</maml:name>
+        <maml:description>
+          <maml:para>Supplies one or more objects that describe the targets to measure, such as
+records from `Get-Completer`. Every piped object binds here. Input objects
+expose CommandName with IsNative/Native or ParameterName, or a Key,
+RegistrationKey, or RuntimeKey together with IsNative/Native. Each object is
+resolved on its own, so an object that cannot be resolved is reported and the
+rest are still measured.</maml:para>
+        </maml:description>
+        <command:parameterValue required="true" variableLength="true">System.Object[]</command:parameterValue>
+        <dev:type>
+          <maml:name>System.Object[]</maml:name>
+        </dev:type>
+      </command:parameter>
+      <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="Named" aliases="none">
+        <maml:name>InputText</maml:name>
+        <maml:description>
+          <maml:para>The command line to measure, as typed. One line applies to every target. The
+default is `'&lt;CommandName&gt; '` for a native target and
+`'&lt;CommandName&gt; -&lt;ParameterName&gt; '` for a parameter target.</maml:para>
+        </maml:description>
+        <command:parameterValue required="true" variableLength="true">System.String</command:parameterValue>
+        <dev:type>
+          <maml:name>System.String</maml:name>
+        </dev:type>
+      </command:parameter>
+      <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="false" position="Named" aliases="IsNative">
+        <maml:name>Native</maml:name>
+        <maml:description>
+          <maml:para>Targets native completer registrations instead of command parameter completers.</maml:para>
+        </maml:description>
+        <dev:type>
+          <maml:name>System.Management.Automation.SwitchParameter</maml:name>
+        </dev:type>
+      </command:parameter>
+      <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="false" position="Named" aliases="none">
+        <maml:name>ParameterName</maml:name>
+        <maml:description>
+          <maml:para>Specifies one or more parameter names for command-parameter targets.</maml:para>
+        </maml:description>
+        <command:parameterValue required="true" variableLength="true">System.String[]</command:parameterValue>
+        <dev:type>
+          <maml:name>System.String[]</maml:name>
+        </dev:type>
+      </command:parameter>
+    </command:parameters>
+    <command:inputTypes>
+      <command:inputType>
+        <dev:type>
+          <maml:name>System.Object[]</maml:name>
+        </dev:type>
+        <maml:description>
+          <maml:para />
+        </maml:description>
+      </command:inputType>
+    </command:inputTypes>
+    <command:returnValues>
+      <command:returnValue>
+        <dev:type>
+          <maml:name>CompleterActions.CompleterMeasurement</maml:name>
+        </dev:type>
+        <maml:description>
+          <maml:para>Returns one record per measured target, with the `State` before the call, the
+line, cursor, and word used, the load and call times in milliseconds, the
+number of results, the number of errors written, and the terminating, load, or
+not-called error.</maml:para>
+        </maml:description>
+      </command:returnValue>
+    </command:returnValues>
+    <maml:alertSet>
+      <maml:alert>
+        <maml:para />
+      </maml:alert>
+    </maml:alertSet>
+    <command:examples>
+      <command:example>
+        <maml:title>--------- EXAMPLE 1 ---------</maml:title>
+        <maml:introduction>
+          <maml:para>```PowerShell
+Measure-Completer -CommandName git | Sort-Object ElapsedMilliseconds -Descending
+```</maml:para>
+          <maml:para>&#x80;</maml:para>
+          <maml:para>Measures every completer registered for git and lists the slowest first.</maml:para>
+        </maml:introduction>
+        <dev:code />
+        <dev:remarks />
+      </command:example>
+      <command:example>
+        <maml:title>--------- EXAMPLE 2 ---------</maml:title>
+        <maml:introduction>
+          <maml:para>```PowerShell
+Get-Completer -State Pending | Measure-Completer
+```</maml:para>
+          <maml:para>&#x80;</maml:para>
+          <maml:para>Loads every lazy registration that has not loaded yet and reports how long
+each load and first call took.</maml:para>
+        </maml:introduction>
+        <dev:code />
+        <dev:remarks />
+      </command:example>
+      <command:example>
+        <maml:title>--------- EXAMPLE 3 ---------</maml:title>
+        <maml:introduction>
+          <maml:para>```PowerShell
+Measure-Completer -CommandName Invoke-Build -ParameterName Task -InputText 'Invoke-Build -Task bu -File ./x.build.ps1' -CursorPosition 21
+```</maml:para>
+          <maml:para>&#x80;</maml:para>
+          <maml:para>Measures the `Task` completer for the word under the cursor, `bu`, rather than
+the end of the line.</maml:para>
+        </maml:introduction>
+        <dev:code />
+        <dev:remarks />
+      </command:example>
+    </command:examples>
+    <command:relatedLinks>
+      <maml:navigationLink>
+        <maml:linkText>Online Version</maml:linkText>
+        <maml:uri>https://github.com/tstager/CompleterActions/blob/main/src/docs/CompleterActions/Measure-Completer.md</maml:uri>
+      </maml:navigationLink>
+      <maml:navigationLink>
+        <maml:linkText>Get-Completer</maml:linkText>
+        <maml:uri />
+      </maml:navigationLink>
+      <maml:navigationLink>
+        <maml:linkText>Test-CompleterRegistration</maml:linkText>
+        <maml:uri />
+      </maml:navigationLink>
+      <maml:navigationLink>
+        <maml:linkText>Reset-Completer</maml:linkText>
+        <maml:uri />
+      </maml:navigationLink>
+    </command:relatedLinks>
+  </command:command>
+  <command:command>
+    <command:details>
       <command:name>New-CompleterScript</command:name>
       <maml:description>
         <maml:para>Writes a completer script skeleton for a native command that passes Test-CompleterScript as written.</maml:para>

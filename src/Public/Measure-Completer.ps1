@@ -1,0 +1,434 @@
+<#
+.SYNOPSIS
+Calls the registered completer of each target once, the way the engine does, and reports how long it took, what it returned, and any error it raised.
+
+.DESCRIPTION
+Calls the completer script block in each target's live runtime entry directly,
+not through TabExpansion2, with the arguments the completion engine would pass
+for the command line, and writes one CompleterActions.CompleterMeasurement
+record per target as soon as the target is measured. TabExpansion2 swallows a
+completer's exception, cannot attribute a match to one target or time one, and
+cannot separate a lazy load from the call.
+
+The targets are every registration Get-Completer returns for a command name,
+or the native, command-parameter, or piped targets Reset-Completer takes.
+Targets are measured in the order they resolve, and a target already measured
+in the call is skipped, so a Stale or Failed record and its Conflicted twin
+give one measurement.
+
+The line is -InputText, or for each target '<CommandName> ' or
+'<CommandName> -<ParameterName> ', with the cursor at the end. It is parsed as
+PowerShell and turned into the word, command, and cursor the engine passes. A
+line where the engine calls no completer fails the call before any target is
+measured. A line that does not run a target, and a cursor on a parameter name
+for a parameter target, fail that target only. Two lines the engine does not
+complete are measured anyway: a line with a binding error, such as
+-Name a -Name b, and a cursor in another parameter's argument, such as -Other x
+for the -Name target. Around a parse error at the cursor, such as a comma with
+nothing before it or a parenthesis left open, a line the engine does not
+complete can be measured, and one it completes can be refused. A parameter
+completer gets the fake bound parameters whose arguments evaluate without
+running code; the engine also evaluates variables and arithmetic, which are
+left out. A line the static binder cannot bind, such as one with two
+parameters given no argument or one positional argument given twice, gives an
+empty table, where the engine passes what it bound.
+
+The completer runs with $ErrorActionPreference 'Continue' whatever the
+caller's preference, so a non-terminating error is counted on the record
+rather than stopping the call; under a global 'Stop' the engine would return no
+matches. A terminating error ends the call and its message is the record's
+Error. Neither reaches the caller's error stream.
+
+Measuring a Pending target loads its script, as the first tab press would, and
+the target and every Pending sibling of the same script become Active, or the
+target becomes Failed. A Stale or Failed target whose runtime entry was
+replaced outside the module is measured through the live entry and reported
+Conflicted. The command writes neither the runtime completer dictionaries nor
+the managed table itself, and it never touches PSReadLine.
+
+.PARAMETER InputObject
+Supplies one or more objects that describe the targets to measure, such as
+records returned by Get-Completer. Every piped object binds here. Input objects
+expose CommandName with IsNative/Native or ParameterName, or a Key,
+RegistrationKey, or RuntimeKey together with IsNative/Native. Each object is
+resolved on its own, so an object that cannot be resolved is reported and the
+rest are still measured.
+
+.PARAMETER CommandName
+Specifies one or more command names. Alone, each name selects every
+registration Get-Completer returns for the command, ignoring case; with -Native
+or -ParameterName it names those targets.
+
+.PARAMETER ParameterName
+Specifies one or more parameter names for command-parameter targets.
+
+.PARAMETER Native
+Targets native completer registrations instead of command parameter completers.
+
+.PARAMETER InputText
+The command line to measure, as typed. One line applies to every target. The
+default is '<CommandName> ' for a native target and
+'<CommandName> -<ParameterName> ' for a parameter target.
+
+.PARAMETER CursorPosition
+The zero-based cursor position within InputText. The default is the end of the
+line. It needs -InputText.
+
+.OUTPUTS
+CompleterActions.CompleterMeasurement
+Returns one CompleterActions.CompleterMeasurement record per measured target,
+with the State before the call, the line, cursor, and word used, the load and
+call times in milliseconds, the number of results, the number of errors
+written, and the terminating, load, or not-called error.
+
+.EXAMPLE
+PS> Measure-Completer -CommandName git | Sort-Object ElapsedMilliseconds -Descending
+
+Measures every completer registered for git and lists the slowest first.
+
+.EXAMPLE
+PS> Get-Completer -State Pending | Measure-Completer
+
+Loads every lazy registration that has not loaded yet and reports how long
+each load and first call took.
+
+.EXAMPLE
+PS> Measure-Completer -CommandName Invoke-Build -ParameterName Task -InputText 'Invoke-Build -Task bu -File ./x.build.ps1' -CursorPosition 21
+
+Measures the Task completer for the word under the cursor, 'bu', rather than
+the end of the line.
+#>
+function Measure-Completer
+{
+    [CmdletBinding(DefaultParameterSetName = 'Command')]
+    [OutputType('CompleterActions.CompleterMeasurement')]
+    param(
+        [Parameter(Mandatory, ParameterSetName = 'InputObject', ValueFromPipeline)]
+        [ValidateNotNull()]
+        [object[]] $InputObject,
+
+        [Parameter(Mandatory, Position = 0, ParameterSetName = 'Command')]
+        [Parameter(Mandatory, ParameterSetName = 'Native')]
+        [Parameter(Mandatory, ParameterSetName = 'CommandParameter')]
+        [ValidateNotNullOrEmpty()]
+        [string[]] $CommandName,
+
+        [Parameter(Mandatory, ParameterSetName = 'CommandParameter')]
+        [ValidateNotNullOrEmpty()]
+        [string[]] $ParameterName,
+
+        [Parameter(Mandatory, ParameterSetName = 'Native')]
+        [Alias('IsNative')]
+        [switch] $Native,
+
+        [Parameter()]
+        [ValidateNotNullOrEmpty()]
+        [string] $InputText,
+
+        [Parameter()]
+        [ValidateRange(0, [int]::MaxValue)]
+        [int] $CursorPosition
+    )
+
+    begin
+    {
+        $measuredTargets = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        $invocations = [System.Collections.Generic.Dictionary[string, psobject]]::new([System.StringComparer]::Ordinal)
+        $hasInputText = $PSBoundParameters.ContainsKey('InputText')
+
+        # A plain function, not an advanced one, so the error is written by
+        # Measure-Completer itself: it names Measure-Completer and sets $? to false.
+        function Write-CompleterMeasureError
+        {
+            param(
+                [string] $Message,
+                [System.Exception] $Exception,
+                [object] $TargetObject
+            )
+
+            $PSCmdlet.WriteError(
+                [System.Management.Automation.ErrorRecord]::new(
+                    [System.InvalidOperationException]::new($Message, $Exception),
+                    'CompleterMeasureFailed',
+                    [System.Management.Automation.ErrorCategory]::InvalidOperation,
+                    $TargetObject
+                )
+            )
+        }
+
+        if ($PSBoundParameters.ContainsKey('CursorPosition') -and -not $hasInputText)
+        {
+            throw 'Failed to measure the completer. -CursorPosition needs -InputText, because the default line differs for each target.'
+        }
+
+        if ($hasInputText)
+        {
+            $lineCursorPosition = if ($PSBoundParameters.ContainsKey('CursorPosition')) { $CursorPosition } else { $InputText.Length }
+
+            if ($lineCursorPosition -gt $InputText.Length)
+            {
+                throw "Failed to measure the completer. CursorPosition $lineCursorPosition is past the end of InputText, which has $($InputText.Length) characters."
+            }
+
+            try
+            {
+                $invocations[$InputText] = ConvertTo-CompleterInvocation -InputText $InputText -CursorPosition $lineCursorPosition
+            }
+            catch
+            {
+                throw "Failed to measure the completer. $($_.Exception.Message)"
+            }
+        }
+    }
+
+    process
+    {
+        $targets = [System.Collections.Generic.List[psobject]]::new()
+
+        if ($PSCmdlet.ParameterSetName -eq 'InputObject')
+        {
+            foreach ($inputItem in $InputObject)
+            {
+                try
+                {
+                    $targets.Add((Resolve-CompleterInputObject -InputObject $inputItem).Target)
+                }
+                catch
+                {
+                    Write-CompleterMeasureError -Message "Failed to measure the completer. $($_.Exception.Message)" -Exception $_.Exception -TargetObject $inputItem
+                }
+            }
+        }
+        elseif ($PSCmdlet.ParameterSetName -eq 'Command')
+        {
+            $registrations = @(Get-Completer -Verbose:$false)
+
+            foreach ($commandNameItem in $CommandName)
+            {
+                $selected = @($registrations | Where-Object { [string]::Equals($_.CommandName, $commandNameItem, [System.StringComparison]::OrdinalIgnoreCase) })
+
+                if ($selected.Count -eq 0)
+                {
+                    Write-CompleterMeasureError -Message "Failed to measure the completer. No completer registration was found for the command '$commandNameItem'." -TargetObject $commandNameItem
+                }
+
+                foreach ($registration in $selected)
+                {
+                    $targets.Add($registration)
+                }
+            }
+        }
+        else
+        {
+            $targetParameters = @{ CommandName = $CommandName }
+
+            if ($PSCmdlet.ParameterSetName -eq 'Native')
+            {
+                $targetParameters['Native'] = $true
+            }
+            else
+            {
+                $targetParameters['ParameterName'] = $ParameterName
+            }
+
+            try
+            {
+                foreach ($target in @(Resolve-CompleterTargetList @targetParameters))
+                {
+                    $targets.Add($target)
+                }
+            }
+            catch
+            {
+                Write-CompleterMeasureError -Message "Failed to measure the completer. $($_.Exception.Message)" -Exception $_.Exception
+            }
+        }
+
+        foreach ($target in $targets)
+        {
+            if (-not $measuredTargets.Add((Get-CompleterTargetIdentity -Target $target)))
+            {
+                continue
+            }
+
+            # Every target that cannot be measured sets a reason instead of
+            # throwing, so -ErrorVariable collects exactly one error per target.
+            $reason = $null
+            $failure = $null
+            $measurement = $null
+            $verboseParts = $null
+
+            try
+            {
+                $registrationState = Resolve-CompleterRegistrationState -Target $target
+                $managedRegistration = $registrationState.ManagedRegistration
+                $runtimeRegistration = $registrationState.RuntimeRegistration
+                $state = $registrationState.ManagedState
+                $registration = $managedRegistration
+
+                # A live entry the managed record does not own is what the prompt runs.
+                if ($null -ne $runtimeRegistration -and $state -in 'None', 'Stale', 'Failed')
+                {
+                    $state = if ($state -eq 'None') { 'Discovered' } else { 'Conflicted' }
+                    $registration = $runtimeRegistration
+                }
+
+                if ($null -eq $registration)
+                {
+                    $reason = 'No completer registration was found for the requested target.'
+                }
+                elseif ($registration.IsNative -and [string]::Equals($registration.RuntimeKey, '___ps::<native_fallback_key>@@___', [System.StringComparison]::Ordinal))
+                {
+                    $reason = "The target is PowerShell's native fallback completer, which Measure-Completer does not measure."
+                }
+                else
+                {
+                    $line = if ($hasInputText) { $InputText } elseif ($registration.IsNative) { "$($registration.CommandName) " } else { "$($registration.CommandName) -$($registration.ParameterName) " }
+
+                    if (-not $invocations.ContainsKey($line))
+                    {
+                        $invocations[$line] = ConvertTo-CompleterInvocation -InputText $line -CursorPosition $line.Length
+                    }
+
+                    $invocation = $invocations[$line]
+                    $commandValue = $invocation.CommandElementValue
+                    $runNames = if ($registration.IsNative)
+                    {
+                        $commandValue, [System.IO.Path]::GetFileName($commandValue), [System.IO.Path]::GetFileNameWithoutExtension($commandValue)
+                    }
+                    elseif ($commandValue -ne '')
+                    {
+                        $commandValue, (Get-Alias -Name ([System.Management.Automation.WildcardPattern]::Escape($commandValue)) -Scope Global -ErrorAction Ignore).ResolvedCommandName
+                    }
+
+                    # Names compare as the runtime compares its keys, ordinally ignoring case.
+                    if (-not [System.Collections.Generic.HashSet[string]]::new([string[]] @($runNames), [System.StringComparer]::OrdinalIgnoreCase).Contains($registration.CommandName))
+                    {
+                        $reason = "The input text runs '$commandValue', not '$($registration.CommandName)'."
+                    }
+                    elseif (-not $registration.IsNative -and $invocation.Element -is [System.Management.Automation.Language.CommandParameterAst])
+                    {
+                        $reason = "The cursor at position $($invocation.CursorPosition) is on a parameter name, where PowerShell calls no argument completer."
+                    }
+                    else
+                    {
+                        $loadMilliseconds = $null
+                        $scriptBlock = $null
+                        $call = $null
+                        $errorText = ''
+
+                        switch ($state)
+                        {
+                            'Stale'
+                            {
+                                $errorText = 'The managed registration is stale and nothing is registered in the runtime, so there is no completer to call.'
+                            }
+
+                            'Failed'
+                            {
+                                $errorText = $managedRegistration.LoadError
+                            }
+
+                            'Pending'
+                            {
+                                $loadStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+                                $null = Invoke-CompleterLazyStub -Key $managedRegistration.RuntimeKey -Native:$managedRegistration.IsNative -LoadOnly
+                                $loadStopwatch.Stop()
+                                $loadMilliseconds = $loadStopwatch.Elapsed.TotalMilliseconds
+                                $loadedState = Resolve-CompleterRegistrationState -Target $target
+
+                                if ($loadedState.ManagedState -eq 'Active' -and [string]::Equals($loadedState.ManagedRegistration.ScriptPath, $managedRegistration.ScriptPath, [System.StringComparison]::Ordinal))
+                                {
+                                    $scriptBlock = $loadedState.RuntimeRegistration.ScriptBlock
+                                }
+                                elseif ($loadedState.ManagedState -eq 'Failed')
+                                {
+                                    $errorText = $loadedState.ManagedRegistration.LoadError
+                                }
+                                else
+                                {
+                                    $loadedStateName = if ($loadedState.ManagedState -ne 'None') { $loadedState.ManagedState } elseif ($null -ne $loadedState.RuntimeRegistration) { 'Discovered' } else { 'unregistered' }
+                                    $errorText = "The load did not activate the target; it is now $loadedStateName."
+                                }
+                            }
+
+                            default
+                            {
+                                $scriptBlock = $runtimeRegistration.ScriptBlock
+                            }
+                        }
+
+                        $resultCount = 0
+
+                        if ($null -ne $scriptBlock)
+                        {
+                            $argumentList = if ($registration.IsNative)
+                            {
+                                @($invocation.WordToComplete, $invocation.CommandAst, $invocation.CursorPosition)
+                            }
+                            else
+                            {
+                                # Each call gets its own table, as the engine builds one per completer.
+                                @($registration.CommandName, $registration.ParameterName, $invocation.WordToComplete, $invocation.CommandAst, (Get-CompleterFakeBoundParameter -CommandAst $invocation.CommandAst))
+                            }
+
+                            $call = Invoke-CompleterMeasuredCall -ScriptBlock $scriptBlock -ArgumentList $argumentList
+                            $errorText = $call.TerminatingError
+
+                            foreach ($errorRecord in $call.Errors)
+                            {
+                                Write-Verbose -Message "'$($registration.RuntimeKey)' wrote an error: $errorRecord"
+                            }
+
+                            # An item that is itself a collection is one match, as the engine makes it.
+                            foreach ($item in $call.Output)
+                            {
+                                if ($null -ne $item)
+                                {
+                                    $resultCount++
+                                }
+                            }
+                        }
+
+                        $measurement = [CompleterActions.CompleterMeasurement] @{
+                            Key                 = $registration.Key
+                            RuntimeKey          = $registration.RuntimeKey
+                            CommandName         = $registration.CommandName
+                            ParameterName       = if ($registration.IsNative) { '' } else { $registration.ParameterName }
+                            IsNative            = [bool] $registration.IsNative
+                            CompleterType       = $registration.CompleterType
+                            State               = $state
+                            InputText           = $invocation.InputText
+                            CursorPosition      = $invocation.CursorPosition
+                            WordToComplete      = $invocation.WordToComplete
+                            LoadMilliseconds    = $loadMilliseconds
+                            ElapsedMilliseconds = if ($null -ne $call) { $call.ElapsedMilliseconds } else { $null }
+                            ResultCount         = if ($null -ne $call) { $resultCount } else { $null }
+                            ErrorCount          = if ($null -ne $call) { $call.Errors.Count } else { 0 }
+                            Error               = $errorText
+                        }
+                        $verboseParts = @(
+                            $state
+                            if ($null -ne $loadMilliseconds) { 'load {0:0.00} ms' -f $loadMilliseconds }
+                            if ($null -ne $call) { 'call {0:0.00} ms' -f $call.ElapsedMilliseconds; "$resultCount results" }
+                        )
+                    }
+                }
+            }
+            catch
+            {
+                $failure = $_.Exception
+                $reason = $_.Exception.Message
+            }
+
+            if ($null -ne $reason)
+            {
+                Write-CompleterMeasureError -Message "Failed to measure the completer '$($target.RuntimeKey)'. $reason" -Exception $failure -TargetObject $target.RuntimeKey
+                continue
+            }
+
+            Write-Verbose -Message "Measured '$($measurement.RuntimeKey)': $($verboseParts -join ', ')."
+            $PSCmdlet.WriteObject($measurement)
+        }
+    }
+}

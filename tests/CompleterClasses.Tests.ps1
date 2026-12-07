@@ -257,6 +257,7 @@ Describe 'Completer public types' {
         @{ Command = 'Get-Completer'; TypeName = 'CompleterActions.CompleterRegistration' }
         @{ Command = 'Import-CompleterScript'; TypeName = 'CompleterActions.ImportedCompleterRegistration' }
         @{ Command = 'Import-CompleterSet'; TypeName = 'CompleterActions.CompleterRegistration' }
+        @{ Command = 'Measure-Completer'; TypeName = 'CompleterActions.CompleterMeasurement' }
         @{ Command = 'New-CompleterScript'; TypeName = 'System.IO.FileInfo' }
         @{ Command = 'Register-Completer'; TypeName = 'CompleterActions.CompleterRegistration' }
         @{ Command = 'Reset-Completer'; TypeName = 'CompleterActions.CompleterRegistration' }

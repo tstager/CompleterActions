@@ -813,6 +813,344 @@ function Import-CompleterSet
 <#
 .EXTERNALHELP CompleterActions-help.xml
 #>
+function Measure-Completer
+{
+    [CmdletBinding(DefaultParameterSetName = 'Command')]
+    [OutputType('CompleterActions.CompleterMeasurement')]
+    param(
+        [Parameter(Mandatory, ParameterSetName = 'InputObject', ValueFromPipeline)]
+        [ValidateNotNull()]
+        [object[]] $InputObject,
+
+        [Parameter(Mandatory, Position = 0, ParameterSetName = 'Command')]
+        [Parameter(Mandatory, ParameterSetName = 'Native')]
+        [Parameter(Mandatory, ParameterSetName = 'CommandParameter')]
+        [ValidateNotNullOrEmpty()]
+        [string[]] $CommandName,
+
+        [Parameter(Mandatory, ParameterSetName = 'CommandParameter')]
+        [ValidateNotNullOrEmpty()]
+        [string[]] $ParameterName,
+
+        [Parameter(Mandatory, ParameterSetName = 'Native')]
+        [Alias('IsNative')]
+        [switch] $Native,
+
+        [Parameter()]
+        [ValidateNotNullOrEmpty()]
+        [string] $InputText,
+
+        [Parameter()]
+        [ValidateRange(0, [int]::MaxValue)]
+        [int] $CursorPosition
+    )
+
+    begin
+    {
+        $measuredTargets = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        $invocations = [System.Collections.Generic.Dictionary[string, psobject]]::new([System.StringComparer]::Ordinal)
+        $hasInputText = $PSBoundParameters.ContainsKey('InputText')
+
+        # A plain function, not an advanced one, so the error is written by
+        # Measure-Completer itself: it names Measure-Completer and sets $? to false.
+        function Write-CompleterMeasureError
+        {
+            param(
+                [string] $Message,
+                [System.Exception] $Exception,
+                [object] $TargetObject
+            )
+
+            $PSCmdlet.WriteError(
+                [System.Management.Automation.ErrorRecord]::new(
+                    [System.InvalidOperationException]::new($Message, $Exception),
+                    'CompleterMeasureFailed',
+                    [System.Management.Automation.ErrorCategory]::InvalidOperation,
+                    $TargetObject
+                )
+            )
+        }
+
+        if ($PSBoundParameters.ContainsKey('CursorPosition') -and -not $hasInputText)
+        {
+            throw 'Failed to measure the completer. -CursorPosition needs -InputText, because the default line differs for each target.'
+        }
+
+        if ($hasInputText)
+        {
+            $lineCursorPosition = if ($PSBoundParameters.ContainsKey('CursorPosition')) { $CursorPosition } else { $InputText.Length }
+
+            if ($lineCursorPosition -gt $InputText.Length)
+            {
+                throw "Failed to measure the completer. CursorPosition $lineCursorPosition is past the end of InputText, which has $($InputText.Length) characters."
+            }
+
+            try
+            {
+                $invocations[$InputText] = ConvertTo-CompleterInvocation -InputText $InputText -CursorPosition $lineCursorPosition
+            }
+            catch
+            {
+                throw "Failed to measure the completer. $($_.Exception.Message)"
+            }
+        }
+    }
+
+    process
+    {
+        $targets = [System.Collections.Generic.List[psobject]]::new()
+
+        if ($PSCmdlet.ParameterSetName -eq 'InputObject')
+        {
+            foreach ($inputItem in $InputObject)
+            {
+                try
+                {
+                    $targets.Add((Resolve-CompleterInputObject -InputObject $inputItem).Target)
+                }
+                catch
+                {
+                    Write-CompleterMeasureError -Message "Failed to measure the completer. $($_.Exception.Message)" -Exception $_.Exception -TargetObject $inputItem
+                }
+            }
+        }
+        elseif ($PSCmdlet.ParameterSetName -eq 'Command')
+        {
+            $registrations = @(Get-Completer -Verbose:$false)
+
+            foreach ($commandNameItem in $CommandName)
+            {
+                $selected = @($registrations | Where-Object { [string]::Equals($_.CommandName, $commandNameItem, [System.StringComparison]::OrdinalIgnoreCase) })
+
+                if ($selected.Count -eq 0)
+                {
+                    Write-CompleterMeasureError -Message "Failed to measure the completer. No completer registration was found for the command '$commandNameItem'." -TargetObject $commandNameItem
+                }
+
+                foreach ($registration in $selected)
+                {
+                    $targets.Add($registration)
+                }
+            }
+        }
+        else
+        {
+            $targetParameters = @{ CommandName = $CommandName }
+
+            if ($PSCmdlet.ParameterSetName -eq 'Native')
+            {
+                $targetParameters['Native'] = $true
+            }
+            else
+            {
+                $targetParameters['ParameterName'] = $ParameterName
+            }
+
+            try
+            {
+                foreach ($target in @(Resolve-CompleterTargetList @targetParameters))
+                {
+                    $targets.Add($target)
+                }
+            }
+            catch
+            {
+                Write-CompleterMeasureError -Message "Failed to measure the completer. $($_.Exception.Message)" -Exception $_.Exception
+            }
+        }
+
+        foreach ($target in $targets)
+        {
+            if (-not $measuredTargets.Add((Get-CompleterTargetIdentity -Target $target)))
+            {
+                continue
+            }
+
+            # Every target that cannot be measured sets a reason instead of
+            # throwing, so -ErrorVariable collects exactly one error per target.
+            $reason = $null
+            $failure = $null
+            $measurement = $null
+            $verboseParts = $null
+
+            try
+            {
+                $registrationState = Resolve-CompleterRegistrationState -Target $target
+                $managedRegistration = $registrationState.ManagedRegistration
+                $runtimeRegistration = $registrationState.RuntimeRegistration
+                $state = $registrationState.ManagedState
+                $registration = $managedRegistration
+
+                # A live entry the managed record does not own is what the prompt runs.
+                if ($null -ne $runtimeRegistration -and $state -in 'None', 'Stale', 'Failed')
+                {
+                    $state = if ($state -eq 'None') { 'Discovered' } else { 'Conflicted' }
+                    $registration = $runtimeRegistration
+                }
+
+                if ($null -eq $registration)
+                {
+                    $reason = 'No completer registration was found for the requested target.'
+                }
+                elseif ($registration.IsNative -and [string]::Equals($registration.RuntimeKey, '___ps::<native_fallback_key>@@___', [System.StringComparison]::Ordinal))
+                {
+                    $reason = "The target is PowerShell's native fallback completer, which Measure-Completer does not measure."
+                }
+                else
+                {
+                    $line = if ($hasInputText) { $InputText } elseif ($registration.IsNative) { "$($registration.CommandName) " } else { "$($registration.CommandName) -$($registration.ParameterName) " }
+
+                    if (-not $invocations.ContainsKey($line))
+                    {
+                        $invocations[$line] = ConvertTo-CompleterInvocation -InputText $line -CursorPosition $line.Length
+                    }
+
+                    $invocation = $invocations[$line]
+                    $commandValue = $invocation.CommandElementValue
+                    $runNames = if ($registration.IsNative)
+                    {
+                        $commandValue, [System.IO.Path]::GetFileName($commandValue), [System.IO.Path]::GetFileNameWithoutExtension($commandValue)
+                    }
+                    elseif ($commandValue -ne '')
+                    {
+                        $commandValue, (Get-Alias -Name ([System.Management.Automation.WildcardPattern]::Escape($commandValue)) -Scope Global -ErrorAction Ignore).ResolvedCommandName
+                    }
+
+                    # Names compare as the runtime compares its keys, ordinally ignoring case.
+                    if (-not [System.Collections.Generic.HashSet[string]]::new([string[]] @($runNames), [System.StringComparer]::OrdinalIgnoreCase).Contains($registration.CommandName))
+                    {
+                        $reason = "The input text runs '$commandValue', not '$($registration.CommandName)'."
+                    }
+                    elseif (-not $registration.IsNative -and $invocation.Element -is [System.Management.Automation.Language.CommandParameterAst])
+                    {
+                        $reason = "The cursor at position $($invocation.CursorPosition) is on a parameter name, where PowerShell calls no argument completer."
+                    }
+                    else
+                    {
+                        $loadMilliseconds = $null
+                        $scriptBlock = $null
+                        $call = $null
+                        $errorText = ''
+
+                        switch ($state)
+                        {
+                            'Stale'
+                            {
+                                $errorText = 'The managed registration is stale and nothing is registered in the runtime, so there is no completer to call.'
+                            }
+
+                            'Failed'
+                            {
+                                $errorText = $managedRegistration.LoadError
+                            }
+
+                            'Pending'
+                            {
+                                $loadStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+                                $null = Invoke-CompleterLazyStub -Key $managedRegistration.RuntimeKey -Native:$managedRegistration.IsNative -LoadOnly
+                                $loadStopwatch.Stop()
+                                $loadMilliseconds = $loadStopwatch.Elapsed.TotalMilliseconds
+                                $loadedState = Resolve-CompleterRegistrationState -Target $target
+
+                                if ($loadedState.ManagedState -eq 'Active' -and [string]::Equals($loadedState.ManagedRegistration.ScriptPath, $managedRegistration.ScriptPath, [System.StringComparison]::Ordinal))
+                                {
+                                    $scriptBlock = $loadedState.RuntimeRegistration.ScriptBlock
+                                }
+                                elseif ($loadedState.ManagedState -eq 'Failed')
+                                {
+                                    $errorText = $loadedState.ManagedRegistration.LoadError
+                                }
+                                else
+                                {
+                                    $loadedStateName = if ($loadedState.ManagedState -ne 'None') { $loadedState.ManagedState } elseif ($null -ne $loadedState.RuntimeRegistration) { 'Discovered' } else { 'unregistered' }
+                                    $errorText = "The load did not activate the target; it is now $loadedStateName."
+                                }
+                            }
+
+                            default
+                            {
+                                $scriptBlock = $runtimeRegistration.ScriptBlock
+                            }
+                        }
+
+                        $resultCount = 0
+
+                        if ($null -ne $scriptBlock)
+                        {
+                            $argumentList = if ($registration.IsNative)
+                            {
+                                @($invocation.WordToComplete, $invocation.CommandAst, $invocation.CursorPosition)
+                            }
+                            else
+                            {
+                                # Each call gets its own table, as the engine builds one per completer.
+                                @($registration.CommandName, $registration.ParameterName, $invocation.WordToComplete, $invocation.CommandAst, (Get-CompleterFakeBoundParameter -CommandAst $invocation.CommandAst))
+                            }
+
+                            $call = Invoke-CompleterMeasuredCall -ScriptBlock $scriptBlock -ArgumentList $argumentList
+                            $errorText = $call.TerminatingError
+
+                            foreach ($errorRecord in $call.Errors)
+                            {
+                                Write-Verbose -Message "'$($registration.RuntimeKey)' wrote an error: $errorRecord"
+                            }
+
+                            # An item that is itself a collection is one match, as the engine makes it.
+                            foreach ($item in $call.Output)
+                            {
+                                if ($null -ne $item)
+                                {
+                                    $resultCount++
+                                }
+                            }
+                        }
+
+                        $measurement = [CompleterActions.CompleterMeasurement] @{
+                            Key                 = $registration.Key
+                            RuntimeKey          = $registration.RuntimeKey
+                            CommandName         = $registration.CommandName
+                            ParameterName       = if ($registration.IsNative) { '' } else { $registration.ParameterName }
+                            IsNative            = [bool] $registration.IsNative
+                            CompleterType       = $registration.CompleterType
+                            State               = $state
+                            InputText           = $invocation.InputText
+                            CursorPosition      = $invocation.CursorPosition
+                            WordToComplete      = $invocation.WordToComplete
+                            LoadMilliseconds    = $loadMilliseconds
+                            ElapsedMilliseconds = if ($null -ne $call) { $call.ElapsedMilliseconds } else { $null }
+                            ResultCount         = if ($null -ne $call) { $resultCount } else { $null }
+                            ErrorCount          = if ($null -ne $call) { $call.Errors.Count } else { 0 }
+                            Error               = $errorText
+                        }
+                        $verboseParts = @(
+                            $state
+                            if ($null -ne $loadMilliseconds) { 'load {0:0.00} ms' -f $loadMilliseconds }
+                            if ($null -ne $call) { 'call {0:0.00} ms' -f $call.ElapsedMilliseconds; "$resultCount results" }
+                        )
+                    }
+                }
+            }
+            catch
+            {
+                $failure = $_.Exception
+                $reason = $_.Exception.Message
+            }
+
+            if ($null -ne $reason)
+            {
+                Write-CompleterMeasureError -Message "Failed to measure the completer '$($target.RuntimeKey)'. $reason" -Exception $failure -TargetObject $target.RuntimeKey
+                continue
+            }
+
+            Write-Verbose -Message "Measured '$($measurement.RuntimeKey)': $($verboseParts -join ', ')."
+            $PSCmdlet.WriteObject($measurement)
+        }
+    }
+}
+
+<#
+.EXTERNALHELP CompleterActions-help.xml
+#>
 function New-CompleterScript
 {
     [CmdletBinding(SupportsShouldProcess, DefaultParameterSetName = 'Probe', ConfirmImpact = 'Low')]
@@ -3533,6 +3871,181 @@ function ConvertTo-CompleterGeneratorCommand
 }
 <#
 .SYNOPSIS
+Derives the command, word, and cursor the completion engine passes to a completer from a command line.
+
+.DESCRIPTION
+Parses InputText as PowerShell, ignoring parse errors as the engine does, and
+finds what a tab press at CursorPosition would hand an argument completer.
+
+The command is the innermost command whose extent contains the cursor or that
+ends before the cursor with only spaces and tabs after it, so a command nested
+in a script block is found with the cursor after it. The element is the
+argument element, other than the command name, that starts before the cursor
+and ends at or after it; the argument attached to a parameter (-Name:value)
+and the item of an array literal (a,b) under the cursor are taken in its
+place. The word is what the engine passes for the element: a bare word's
+value, with its escapes and quotes removed, a quoted string's value between
+plain quotes of its kind, which also closes a quote opened and never closed, a
+number or a parameter token as typed, and the empty word when there is no
+element, the cursor is on the parameter part of -Name:value or -Name:, or the
+cursor follows the comma of an array left open (a,).
+
+A line where the engine calls no argument completer is refused with a message
+that names the case: no command at the cursor, as in a comment, the cursor on
+the command name, on a variable, splat, bare word with a variable,
+parenthesised or subexpression, script block, here-string, or redirection
+target, and on an expandable string, which the engine evaluates first.
+
+.PARAMETER InputText
+The command line, as typed.
+
+.PARAMETER CursorPosition
+The zero-based cursor position in InputText.
+
+.OUTPUTS
+System.Management.Automation.PSCustomObject
+Returns InputText, CursorPosition, CommandAst (the command found), and
+CommandElementValue (the command name's value, or its text when it is not a
+literal), Element (the element under the cursor, or null), and WordToComplete.
+
+.EXAMPLE
+PS> ConvertTo-CompleterInvocation -InputText 'git checkout ma' -CursorPosition 15
+
+Returns the git command, the element 'ma', and the word 'ma'.
+#>
+function ConvertTo-CompleterInvocation
+{
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyString()]
+        [string] $InputText,
+
+        [Parameter(Mandatory)]
+        [ValidateRange(0, [int]::MaxValue)]
+        [int] $CursorPosition
+    )
+
+    $tokens = $null
+    $parseErrors = $null
+    $scriptAst = [System.Management.Automation.Language.Parser]::ParseInput($InputText, [ref] $tokens, [ref] $parseErrors)
+
+    # A cursor in a comment or at its end finds no command, even in a block comment inside a command's extent.
+    if ($tokens | Where-Object { $_.Kind -eq 'Comment' -and $_.Extent.StartOffset -lt $CursorPosition -and $_.Extent.EndOffset -ge $CursorPosition })
+    {
+        throw "The input text has no command at cursor position $CursorPosition."
+    }
+
+    $commandAsts = @($scriptAst.FindAll({ param($ast) $ast -is [System.Management.Automation.Language.CommandAst] }, $true))
+
+    # A command that ends before the cursor with only spaces and tabs after it is nested in any command that contains
+    # the cursor, as in 'tool { tool x }' with the cursor before the brace, so the smallest candidate is the innermost.
+    $commandAst = $commandAsts |
+        Where-Object {
+            ($_.Extent.StartOffset -le $CursorPosition -and $_.Extent.EndOffset -ge $CursorPosition) -or
+            ($_.Extent.EndOffset -lt $CursorPosition -and $InputText.Substring($_.Extent.EndOffset, $CursorPosition - $_.Extent.EndOffset) -match '\A[ \t]*\z')
+        } |
+        Sort-Object -Property { $_.Extent.EndOffset - $_.Extent.StartOffset } |
+        Select-Object -First 1
+
+    if ($null -eq $commandAst)
+    {
+        throw "The input text has no command at cursor position $CursorPosition."
+    }
+
+    $nameElement = $commandAst.CommandElements[0]
+
+    if ($nameElement.Extent.StartOffset -le $CursorPosition -and $nameElement.Extent.EndOffset -ge $CursorPosition)
+    {
+        throw "The cursor at position $CursorPosition is on the command name '$($nameElement.Extent.Text)'. Place it in an argument."
+    }
+
+    foreach ($redirection in $commandAst.Redirections)
+    {
+        if ($redirection.Extent.StartOffset -lt $CursorPosition -and $redirection.Extent.EndOffset -ge $CursorPosition)
+        {
+            $redirectionText = if ($redirection -is [System.Management.Automation.Language.FileRedirectionAst]) { $redirection.Location.Extent.Text } else { $redirection.Extent.Text }
+
+            throw "The cursor at position $CursorPosition is on '$redirectionText', where PowerShell calls no argument completer."
+        }
+    }
+
+    $element = $commandAst.CommandElements |
+        Select-Object -Skip 1 |
+        Where-Object { $_.Extent.StartOffset -lt $CursorPosition -and $_.Extent.EndOffset -ge $CursorPosition } |
+        Select-Object -First 1
+
+    while ($true)
+    {
+        if ($element -is [System.Management.Automation.Language.CommandParameterAst] -and $null -ne $element.Argument -and $element.Argument.Extent.StartOffset -lt $CursorPosition)
+        {
+            $element = $element.Argument
+        }
+        elseif ($element -is [System.Management.Automation.Language.CommandParameterAst] -and ($null -ne $element.Argument -or $element.Extent.Text.EndsWith(':')))
+        {
+            # The cursor is in the parameter part of -Name:value or -Name:, where the engine passes the empty word.
+            $element = $null
+        }
+        elseif ($element -is [System.Management.Automation.Language.ArrayLiteralAst])
+        {
+            $element = $element.Elements |
+                Where-Object { $_.Extent.StartOffset -lt $CursorPosition -and $_.Extent.EndOffset -ge $CursorPosition } |
+                Select-Object -First 1
+        }
+        elseif ($element -is [System.Management.Automation.Language.ErrorExpressionAst] -and $element.Extent.EndOffset -eq $CursorPosition -and $element.Extent.Text.EndsWith(','))
+        {
+            # An array left open after its comma (a,) has no element at the cursor yet.
+            $element = $null
+        }
+        else
+        {
+            break
+        }
+    }
+
+    $wordToComplete = if ($null -eq $element)
+    {
+        ''
+    }
+    elseif ($element -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $element.StringConstantType -eq 'BareWord')
+    {
+        $element.Value
+    }
+    elseif ($element -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $element.StringConstantType -in 'SingleQuoted', 'DoubleQuoted')
+    {
+        # The engine quotes the value with a plain quote of the string's kind, which also closes a string left open.
+        $quote = if ($element.StringConstantType -eq 'SingleQuoted') { "'" } else { '"' }
+        $quote + $element.Value + $quote
+    }
+    elseif ($element -is [System.Management.Automation.Language.ConstantExpressionAst] -and $element -isnot [System.Management.Automation.Language.StringConstantExpressionAst])
+    {
+        $element.Extent.Text
+    }
+    elseif ($element -is [System.Management.Automation.Language.CommandParameterAst])
+    {
+        $element.Extent.Text
+    }
+    elseif ($element -is [System.Management.Automation.Language.ExpandableStringExpressionAst] -and $element.StringConstantType -ne 'BareWord')
+    {
+        throw "The cursor at position $CursorPosition is on the expandable string '$($element.Extent.Text)', which PowerShell evaluates before it calls the completer. Give the evaluated text instead."
+    }
+    else
+    {
+        throw "The cursor at position $CursorPosition is on '$($element.Extent.Text)', where PowerShell calls no argument completer."
+    }
+
+    [pscustomobject] [ordered] @{
+        InputText           = $InputText
+        CursorPosition      = $CursorPosition
+        CommandAst          = $commandAst
+        CommandElementValue = if ($nameElement -is [System.Management.Automation.Language.StringConstantExpressionAst]) { $nameElement.Value } else { $nameElement.Extent.Text }
+        Element             = $element
+        WordToComplete      = $wordToComplete
+    }
+}
+<#
+.SYNOPSIS
 Makes a value from a file printable for an error message or a finding.
 
 .DESCRIPTION
@@ -4144,6 +4657,106 @@ function Get-CompleterAppExecutionAliasTarget
     )
 
     [CompleterActions.Internal.AppExecutionAlias]::GetTarget($LiteralPath)
+}
+<#
+.SYNOPSIS
+Builds the fake bound parameters the completion engine passes to a parameter completer.
+
+.DESCRIPTION
+Binds the command statically, resolving it in the session, and keeps each
+bound parameter whose argument evaluates without running code: a constant,
+$true, $false, $null, or an array of these, with that value, and a bare switch
+as $true. A parameter whose argument is a variable, an expression, or anything
+else that would run code is left out; the engine evaluates some of those.
+
+The static binder throws when it records two equal binding errors, as for two
+parameters given no argument or one positional argument given twice, which the
+engine's binder tolerates; such a line gives an empty table.
+
+The static binder leaves out a switch given as -Name:$false, which the engine
+passes as $false, so each such argument is bound again as $true to learn which
+parameter it names.
+
+.PARAMETER CommandAst
+The command whose parameters are bound.
+
+.OUTPUTS
+System.Collections.Hashtable
+Returns the parameter names and their values.
+
+.EXAMPLE
+PS> Get-CompleterFakeBoundParameter -CommandAst $invocation.CommandAst
+
+Returns @{ Other = 5; Flag = $true } for 'Invoke-Tool -Other 5 -Flag -Name a'.
+#>
+function Get-CompleterFakeBoundParameter
+{
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param(
+        [Parameter(Mandatory)]
+        [System.Management.Automation.Language.CommandAst] $CommandAst
+    )
+
+    $fakeBoundParameters = @{}
+
+    try
+    {
+        $bindingResult = [System.Management.Automation.Language.StaticParameterBinder]::BindCommand($CommandAst, $true)
+    }
+    catch
+    {
+        return $fakeBoundParameters
+    }
+
+    foreach ($binding in $bindingResult.BoundParameters.GetEnumerator())
+    {
+        if ($null -eq $binding.Value.Value)
+        {
+            $fakeBoundParameters[$binding.Key] = $true
+            continue
+        }
+
+        try
+        {
+            $fakeBoundParameters[$binding.Key] = $binding.Value.Value.SafeGetValue()
+        }
+        catch
+        {
+            continue
+        }
+    }
+
+    $falseArguments = @(
+        $CommandAst.CommandElements |
+            Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] -and $null -ne $_.Argument -and $_.Argument.Extent.Text -eq '$false' } |
+            ForEach-Object { $_.Argument.Extent.StartOffset - $CommandAst.Extent.StartOffset }
+    )
+
+    if ($falseArguments.Count -gt 0)
+    {
+        # '$true ' has the length of '$false', so every offset stays where it was.
+        $trueText = $CommandAst.Extent.Text
+
+        foreach ($offset in $falseArguments)
+        {
+            $trueText = $trueText.Remove($offset, 6).Insert($offset, '$true ')
+        }
+
+        $tokens = $null
+        $parseErrors = $null
+        $trueCommandAst = [System.Management.Automation.Language.Parser]::ParseInput($trueText, [ref] $tokens, [ref] $parseErrors).Find({ param($ast) $ast -is [System.Management.Automation.Language.CommandAst] }, $true)
+
+        foreach ($binding in [System.Management.Automation.Language.StaticParameterBinder]::BindCommand($trueCommandAst, $true).BoundParameters.GetEnumerator())
+        {
+            if ($null -ne $binding.Value.Value -and $falseArguments -contains $binding.Value.Value.Extent.StartOffset)
+            {
+                $fakeBoundParameters[$binding.Key] = $false
+            }
+        }
+    }
+
+    $fakeBoundParameters
 }
 <#
 .SYNOPSIS
@@ -7098,10 +7711,14 @@ Indicates that the lazy target being invoked is a native command completer.
 .PARAMETER ArgumentList
 The arguments the completion engine passed to the completer.
 
+.PARAMETER LoadOnly
+Returns after the load instead of delegating the call, so Measure-Completer can
+time the load and the call apart.
+
 .OUTPUTS
 System.Management.Automation.CompletionResult
 Whatever the loaded completer returns for the delegated call. Nothing when the
-load fails.
+load fails, or with -LoadOnly.
 #>
 function Invoke-CompleterLazyStub
 {
@@ -7118,7 +7735,10 @@ function Invoke-CompleterLazyStub
         [Parameter()]
         [AllowNull()]
         [AllowEmptyCollection()]
-        [object[]] $ArgumentList = @()
+        [object[]] $ArgumentList = @(),
+
+        [Parameter()]
+        [switch] $LoadOnly
     )
 
     $callerErrorActionPreference = $ErrorActionPreference
@@ -7244,7 +7864,94 @@ function Invoke-CompleterLazyStub
 
     $ErrorActionPreference = $callerErrorActionPreference
 
+    if ($LoadOnly)
+    {
+        return
+    }
+
     & $realScriptBlock @ArgumentList
+}
+<#
+.SYNOPSIS
+Calls a completer script block once and reports how long it took, what it returned, and the errors it raised.
+
+.DESCRIPTION
+Invokes the script block with $ErrorActionPreference defined as 'Continue' in
+its own scope, so the caller's preference, local or global, cannot make a
+non-terminating error terminating; a preference set in this module's scope
+would not reach a block bound to the global session state. Non-terminating
+errors are collected instead of being written, and a terminating error ends
+the call and is reported by the message of its innermost exception. A break
+or continue that leaves the block ends the call with no output. Host,
+warning, information, and verbose output reach their streams. The stopwatch
+runs around the call alone.
+
+.PARAMETER ScriptBlock
+The completer script block to call.
+
+.PARAMETER ArgumentList
+The arguments the completion engine would pass.
+
+.OUTPUTS
+System.Management.Automation.PSCustomObject
+Returns ElapsedMilliseconds, Output (the collection the block returned, not
+unrolled, or null after a terminating error), Errors (the non-terminating error
+records), and TerminatingError (the message, or an empty string).
+
+.EXAMPLE
+PS> Invoke-CompleterMeasuredCall -ScriptBlock $completer -ArgumentList @('', $commandAst, 4)
+
+Calls a native completer for an empty word and returns its timing and output.
+#>
+function Invoke-CompleterMeasuredCall
+{
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [scriptblock] $ScriptBlock,
+
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]] $ArgumentList
+    )
+
+    $variables = [System.Collections.Generic.List[psvariable]]::new()
+    $variables.Add([psvariable]::new('ErrorActionPreference', 'Continue'))
+    $stopwatch = [System.Diagnostics.Stopwatch]::new()
+    $call = [ordered] @{
+        ElapsedMilliseconds = 0.0
+        Output              = $null
+        Errors              = [System.Collections.Generic.List[object]]::new()
+        TerminatingError    = ''
+    }
+
+    # The terminating error is caught inside the dot-sourced block: escaping it, it would be added to the caller's
+    # -ErrorVariable.
+    . {
+        $stopwatch.Start()
+
+        try
+        {
+            # A break or continue in the block ends this one-pass loop instead of a loop of the caller.
+            do
+            {
+                $call.Output = $ScriptBlock.InvokeWithContext($null, $variables, $ArgumentList)
+            }
+            while ($false)
+        }
+        catch
+        {
+            $call.TerminatingError = $_.Exception.GetBaseException().Message
+        }
+        finally
+        {
+            $stopwatch.Stop()
+        }
+    } 2>&1 | ForEach-Object { $call.Errors.Add($_) }
+
+    $call.ElapsedMilliseconds = $stopwatch.Elapsed.TotalMilliseconds
+    [pscustomobject] $call
 }
 <#
 .SYNOPSIS

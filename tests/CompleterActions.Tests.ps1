@@ -375,7 +375,7 @@ Describe 'Completer registration public API' {
         )
     }
 
-    It 'resolves Get-Help with examples for all twelve commands from the build' {
+    It 'resolves Get-Help with examples for all thirteen commands from the build' {
         $commands = @(
             Invoke-TestBuildHelp -Script {
                 foreach ($command in Get-Command -Module 'CompleterActions' -CommandType Function | Sort-Object -Property Name)
@@ -385,7 +385,8 @@ Describe 'Completer registration public API' {
             }
         )
 
-        $commands.Count | Should -Be 12
+        $commands.Count | Should -Be 13
+        $commands | Should -Contain 'Measure-Completer: True'
         $commands | Should -Contain 'Update-CompleterSet: True'
         @($commands | Where-Object { $_ -notlike '*: True' }) | Should -BeNullOrEmpty
     }
@@ -922,6 +923,7 @@ Describe 'Completer registration public API' {
 
     It 'binds every piped object to the InputObject set of <Command>' -TestCases @(
         @{ Command = 'Get-Completer' }
+        @{ Command = 'Measure-Completer' }
     ) {
         param($Command)
 
@@ -937,7 +939,8 @@ Describe 'Completer registration public API' {
         @{ Command = 'Get-Completer'; Run = { [pscustomobject] @{ RegistrationKey = 'test-pipelinemanagedtool:name' } | Get-Completer } },
         @{ Command = 'Register-Completer'; Run = { [pscustomobject] @{ Key = 'Test-PipelineManagedTool:Name'; ScriptBlock = { 'kappa' } } | Register-Completer } },
         @{ Command = 'Unregister-Completer'; Run = { [pscustomobject] @{ RuntimeKey = 'Test-PipelineManagedTool:Name' } | Unregister-Completer -Confirm:$false } },
-        @{ Command = 'Test-CompleterRegistration'; Run = { [pscustomobject] @{ Key = 'test-pipelinemanagedtool:name' } | Test-CompleterRegistration -InputText 'Test-PipelineManagedTool -Name k' } }
+        @{ Command = 'Test-CompleterRegistration'; Run = { [pscustomobject] @{ Key = 'test-pipelinemanagedtool:name' } | Test-CompleterRegistration -InputText 'Test-PipelineManagedTool -Name k' } },
+        @{ Command = 'Measure-Completer'; Run = { [pscustomobject] @{ Key = 'test-pipelinemanagedtool:name' } | Measure-Completer -ErrorAction Stop } }
     ) {
         param($Run)
 
@@ -1809,12 +1812,13 @@ Describe 'Removed surface' {
         Remove-Module -Name 'CompleterActions' -Force -ErrorAction SilentlyContinue
     }
 
-    It 'exports exactly the twelve functions and no alias' {
+    It 'exports exactly the thirteen functions and no alias' {
         $expected = @(
             'Export-CompleterSet',
             'Get-Completer',
             'Import-CompleterScript',
             'Import-CompleterSet',
+            'Measure-Completer',
             'New-CompleterScript',
             'Register-Completer',
             'Reset-Completer',
@@ -1830,7 +1834,7 @@ Describe 'Removed surface' {
         @($manifestData.FunctionsToExport) | Should -Be $expected
         $manifestData.ContainsKey('AliasesToExport') | Should -BeTrue
         @($manifestData.AliasesToExport).Count | Should -Be 0
-        $commands.Count | Should -Be 12
+        $commands.Count | Should -Be 13
         @($commands | Where-Object CommandType -ne 'Function') | Should -BeNullOrEmpty
         @($commands.Name | Sort-Object) | Should -Be @($manifestData.FunctionsToExport)
     }

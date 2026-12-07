@@ -77,6 +77,7 @@ FunctionsToExport = @(
     'Get-Completer',
     'Import-CompleterScript',
     'Import-CompleterSet',
+    'Measure-Completer',
     'New-CompleterScript',
     'Register-Completer',
     'Reset-Completer',
