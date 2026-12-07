@@ -142,19 +142,37 @@ Describe 'Completer public types' {
             }
         )
 
-        $lines = @(($measurements | Out-String -Width 4096) -split '\r?\n' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-        $cellUnder = {
-            param($Row, $Label)
+        # The view formats times in the current culture, so the expected text is taken in each culture the view is shown in:
+        # the session's, and two that write the decimal separator differently.
+        $savedCulture = [System.Threading.Thread]::CurrentThread.CurrentCulture
 
-            $Row.PadRight($lines[0].Length).Substring($lines[0].IndexOf($Label), $Label.Length).Trim()
+        try
+        {
+            foreach ($culture in [System.Globalization.CultureInfo]::CurrentCulture, [System.Globalization.CultureInfo]::GetCultureInfo('de-DE'), [System.Globalization.CultureInfo]::GetCultureInfo('en-US'))
+            {
+                [System.Threading.Thread]::CurrentThread.CurrentCulture = $culture
+                $elapsedText = (12.3456).ToString('0.00')
+                $loadText = (120.5).ToString('0.00')
+
+                $lines = @(($measurements | Out-String -Width 4096) -split '\r?\n' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                $cellUnder = {
+                    param($Row, $Label)
+
+                    $Row.PadRight($lines[0].Length).Substring($lines[0].IndexOf($Label), $Label.Length).Trim()
+                }
+
+                $lines | Should -HaveCount 4 -Because "the view is shown under the culture '$($culture.Name)'"
+                $lines[0] | Should -Match '^\s*Command\s+Parameter\s+State\s+Load \(ms\)\s+Elapsed \(ms\)\s+Results\s+Discarded\s+Error\s*$'
+                $lines[2] | Should -Match ('^Test-MeasuredTool\s+Active\s+' + [regex]::Escape($elapsedText) + '\s+3\s+1\s*$')
+                $lines[3] | Should -Match ('^Test-MeasuredTool\s+Name\s+Pending\s+' + [regex]::Escape($loadText) + '\s+boom\s*$')
+                @(foreach ($label in 'Load (ms)', 'Elapsed (ms)', 'Results', 'Discarded') { & $cellUnder $lines[2] $label }) | Should -Be @('', $elapsedText, '3', '1')
+                @(foreach ($label in 'Load (ms)', 'Elapsed (ms)', 'Results', 'Discarded') { & $cellUnder $lines[3] $label }) | Should -Be @($loadText, '', '', '')
+            }
         }
-
-        $lines | Should -HaveCount 4
-        $lines[0] | Should -Match '^\s*Command\s+Parameter\s+State\s+Load \(ms\)\s+Elapsed \(ms\)\s+Results\s+Discarded\s+Error\s*$'
-        $lines[2] | Should -Match '^Test-MeasuredTool\s+Active\s+12\.35\s+3\s+1\s*$'
-        $lines[3] | Should -Match '^Test-MeasuredTool\s+Name\s+Pending\s+120\.50\s+boom\s*$'
-        @(foreach ($label in 'Load (ms)', 'Elapsed (ms)', 'Results', 'Discarded') { & $cellUnder $lines[2] $label }) | Should -Be @('', '12.35', '3', '1')
-        @(foreach ($label in 'Load (ms)', 'Elapsed (ms)', 'Results', 'Discarded') { & $cellUnder $lines[3] $label }) | Should -Be @('120.50', '', '', '')
+        finally
+        {
+            [System.Threading.Thread]::CurrentThread.CurrentCulture = $savedCulture
+        }
     }
 
     It 'defines the CompleterState and CompleterType enums with the roadmap values and integer order' {
