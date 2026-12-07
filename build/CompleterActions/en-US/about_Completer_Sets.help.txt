@@ -402,12 +402,14 @@ THE PSREADLINE NEUTRALITY PROMISE
 
     `Measure-Completer` calls a completer directly, not through
     `TabExpansion2`, and touches no key handler or option; a `Pending`
-    target it measures loads through the same ordinary completer call.
-    `Register-Completer -FromGenerator` does not run the PSReadLine commands
-    a generated script calls by their plain names, but the promise covers the
-    module's own code, not the script a tool prints: that script is trusted
-    code, and the limits that `about_Import_Completers` lists under
-    REGISTERING A TOOL'S OWN COMPLETION SCRIPT apply to it.
+    target it measures loads through the same lazy loader the first tab
+    press runs. `Register-Completer -FromGenerator` does not run
+    `Set-PSReadLineKeyHandler`, `Remove-PSReadLineKeyHandler`, or
+    `Set-PSReadLineOption` when a generated script calls them by their plain
+    names, but the promise covers the module's own code, not the script a
+    tool prints: that script is trusted code, and the limits that
+    `about_Import_Completers` lists under REGISTERING A TOOL'S OWN
+    COMPLETION SCRIPT apply to it.
 
 CHECKING FOR DRIFT WITH TEST-COMPLETERSET
 

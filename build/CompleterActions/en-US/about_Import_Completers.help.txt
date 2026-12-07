@@ -181,8 +181,10 @@ REGISTERING A TOOL'S OWN COMPLETION SCRIPT
        `Register-ArgumentCompleter` nor `Invoke-Expression`.
     6. Runs the text once, as one script block dot-sourced in a new capture
        module, with the `Stop` error preference, so any error fails the
-       call. There `Register-ArgumentCompleter` records each registration
-       instead of writing it, and `Set-PSReadLineKeyHandler`,
+       call; the preference is read-only there, so a text that assigns
+       `$ErrorActionPreference` at its top level fails too. There
+       `Register-ArgumentCompleter` records each registration instead of
+       writing it, and `Set-PSReadLineKeyHandler`,
        `Remove-PSReadLineKeyHandler`, `Set-PSReadLineOption`,
        `Import-Module`, and `Set-Alias` or `New-Alias` with `-Scope Global`
        do nothing, with one warning for each one called. Afterwards those
@@ -1221,6 +1223,12 @@ MEASURING A COMPLETER WITH MEASURE-COMPLETER
 
         Get-Completer -State Active, Pending | Measure-Completer |
             Where-Object { $_.Error -or $_.ResultCount -eq 0 }
+
+    This filter misses a completer that writes `$null` or an empty string
+    among its results. `ResultCount` counts the other items, but on
+    PowerShell 7.4 to 7.6 a `$null` item makes the whole completion fail, so
+    Tab completes nothing, and on 7.7 an empty string makes no match.
+    `Test-CompleterRegistration` goes through the engine, so it sees both.
 
     The two run the completer differently. `Test-CompleterRegistration` goes
     through `TabExpansion2`, as a Tab press does, so it sees what the engine

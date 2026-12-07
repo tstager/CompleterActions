@@ -1625,12 +1625,11 @@ function Register-Completer
                 $resolvedInputs = @($InputObject | Resolve-CompleterInputObject -RequireScriptBlock)
 
                 # A generator's record is trusted because its generator ran; the record
-                # built from its script block is no generator's.
+                # built from its script block is no generator's. Any other object keeps
+                # its Trusted value, as in 3.1.0.
                 foreach ($resolvedInput in $resolvedInputs)
                 {
-                    $generatorProperty = $resolvedInput.InputObject.PSObject.Properties['Generator']
-
-                    if ($null -ne $generatorProperty -and -not [string]::IsNullOrEmpty([string] $generatorProperty.Value))
+                    if ($resolvedInput.InputObject -is [CompleterActions.CompleterRegistration] -and -not [string]::IsNullOrEmpty($resolvedInput.InputObject.Generator))
                     {
                         $resolvedInput.Trusted = $false
                     }
@@ -1925,15 +1924,17 @@ function Reset-Completer
                 {
                     "The module-managed completer registration for '$runtimeKey' is $($managedState.ToLowerInvariant()) and the live runtime registration was created outside this module. Use Register-Completer -Force to replace it, or Unregister-Completer -AllowUnmanaged to remove it."
                 }
-                elseif ($managedState -eq 'Stale')
-                {
-                    "The module-managed completer registration for '$runtimeKey' is stale. Use Register-Completer -Force to register it again."
-                }
                 elseif (-not [string]::IsNullOrEmpty($managedRegistration.Generator))
                 {
+                    # Before the stale branch, so a generator record removed outside the module
+                    # also gets the line that runs its generator again.
                     $generator = $managedRegistration.Generator
                     $names = @((Get-ManagedCompleterRegistrationTable).Values | Where-Object { [string]::Equals($_.Generator, $generator, [System.StringComparison]::Ordinal) } | ForEach-Object -MemberName CommandName)
                     "The completer registration '$runtimeKey' was registered from the generator '$generator', so there is no script to reload. Run Register-Completer -CommandName $($names -join ', ') -FromGenerator '$(ConvertTo-CompleterSingleQuotedText -Value $generator)' -Force to run the generator again."
+                }
+                elseif ($managedState -eq 'Stale')
+                {
+                    "The module-managed completer registration for '$runtimeKey' is stale. Use Register-Completer -Force to register it again."
                 }
                 elseif ([string]::IsNullOrWhiteSpace($managedRegistration.ScriptPath))
                 {
@@ -7014,15 +7015,16 @@ A script file is refused when it registers an every-command parameter completer
 or a native fallback completer, which the module does not manage.
 
 Generator text runs as one script block with $ErrorActionPreference Stop, which the
-text cannot change, so any error fails the capture. While it runs,
+text cannot change, so any error fails the capture. A break or continue at its
+top level ends the text, as exit does. While it runs,
 Set-PSReadLineKeyHandler, Remove-PSReadLineKeyHandler, Set-PSReadLineOption,
 Import-Module, and Set-Alias or New-Alias with -Scope Global do nothing, and each
 one called gives one warning. Afterwards the Stop preference, the recorder, those
 commands, and the capture's own variables are removed from the module, so what
 remains is what the text defined, a function it defined under one of those names
 included. When the capture fails, because the text failed or registered no
-completer, the process environment variables the text set or removed are put
-back as they were before it ran.
+completer, or a labeled break or continue leaves it, the process environment
+variables the text set or removed are put back as they were before it ran.
 
 .PARAMETER LiteralPath
 The literal path to the completer script file.
@@ -7206,7 +7208,14 @@ function Import-CompleterScriptDefinition
 
             # Read-only, so the text cannot turn the preference off and hide its errors.
             Set-Variable -Name 'ErrorActionPreference' -Value 'Stop' -Option ReadOnly
-            $null = @(. ([scriptblock]::Create($__CompleterActionsText)))
+
+            # The one-pass loop keeps a break or continue at the text's top level inside the
+            # capture, where it ends the text as exit does, instead of the caller's loop.
+            do
+            {
+                $null = @(. ([scriptblock]::Create($__CompleterActionsText)))
+            }
+            while ($false)
         }
     }
 
@@ -7248,6 +7257,7 @@ function Import-CompleterScriptDefinition
     }
 
     $environment = [System.Environment]::GetEnvironmentVariables()
+    $succeeded = $false
 
     try
     {
@@ -7278,27 +7288,32 @@ function Import-CompleterScriptDefinition
         {
             throw 'The script the generator printed registered no completer.'
         }
+
+        $succeeded = $true
     }
-    catch
+    finally
     {
-        foreach ($name in @([System.Environment]::GetEnvironmentVariables().Keys))
+        # A finally block, not a catch block, so the restore also runs when a labeled break
+        # or continue in the text leaves the capture.
+        if (-not $succeeded)
         {
-            if (-not $environment.Contains($name))
+            foreach ($name in @([System.Environment]::GetEnvironmentVariables().Keys))
             {
-                # $null would reach .NET as an empty string, which leaves an empty variable.
-                [System.Environment]::SetEnvironmentVariable($name, [NullString]::Value)
+                if (-not $environment.Contains($name))
+                {
+                    # $null would reach .NET as an empty string, which leaves an empty variable.
+                    [System.Environment]::SetEnvironmentVariable($name, [NullString]::Value)
+                }
+            }
+
+            foreach ($entry in $environment.GetEnumerator())
+            {
+                if ([System.Environment]::GetEnvironmentVariable($entry.Key) -cne $entry.Value)
+                {
+                    [System.Environment]::SetEnvironmentVariable($entry.Key, $entry.Value)
+                }
             }
         }
-
-        foreach ($entry in $environment.GetEnumerator())
-        {
-            if ([System.Environment]::GetEnvironmentVariable($entry.Key) -cne $entry.Value)
-            {
-                [System.Environment]::SetEnvironmentVariable($entry.Key, $entry.Value)
-            }
-        }
-
-        throw
     }
 
     & $importModule {
@@ -7311,6 +7326,9 @@ function Import-CompleterScriptDefinition
         }
 
         Remove-Variable -Name 'ErrorActionPreference', '__CompleterActionsScriptInfo', '__CompleterActionsCapturedDefinitions', '__CompleterActionsText', '__CompleterActionsNeutralizedCommands', '__CompleterActionsStandIns' -Scope Script -Force
+
+        # The module's $args held the text and the neutralised names; it cannot be removed.
+        Set-Variable -Name 'args' -Value @() -Scope Script
     }
 
     [pscustomobject] [ordered] @{
