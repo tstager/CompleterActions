@@ -184,7 +184,7 @@ BeforeAll {
         @(
             'catool', 'catool.exe', 'other', 'probetool', 'measurelazy', 'measurelazy2', 'measurethrow', 'measureunregister',
             'measurereregister', 'measurereplaced', 'measureremoved', 'measurediscovered', 'measurethrows', 'measureinner', 'measurestopself', 'measurestoppref',
-            'measurestreams', 'measurecount', 'measuresleep', 'measurebreak', 'measurecontinue', 'measureerroraction',
+            'measurestreams', 'measurecount', 'measuresleep', 'measurebreak', 'measurecontinue', 'measureerroraction', 'measureerrorlist',
             'measuretostring', 'measurekelvin', $script:KelvinName, $script:FallbackKey
         ) | ForEach-Object { @{ CommandName = $_; CompleterType = 'Native' } }
         @{ CommandName = 'catool'; ParameterName = 'Mode'; CompleterType = 'Parameter' }
@@ -436,10 +436,10 @@ Describe 'Measure-Completer' {
             @{ Line = 'probetool a,b'; Cursor = 13; Target = 'Native' }
             @{ Line = 'probetool 5'; Cursor = 11; Target = 'Native' }
             @{ Line = 'probetool a 2>&1 b'; Cursor = 18; Target = 'Native' }
-            @{ Line = 'probetool.exe a'; Cursor = 15; Target = 'Native'; WindowsOnly = $true }
+            @{ Line = 'probetool.exe a'; Cursor = 15; Target = 'Native' }
             @{ Line = 'C:\x\probetool.exe a'; Cursor = 20; Target = 'Native'; WindowsOnly = $true }
-            @{ Line = 'PROBETOOL a'; Cursor = 11; Target = 'Native'; WindowsOnly = $true }
-            @{ Line = 'probetool.cmd a'; Cursor = 15; Target = 'Native'; WindowsOnly = $true }
+            @{ Line = 'PROBETOOL a'; Cursor = 11; Target = 'Native' }
+            @{ Line = 'probetool.cmd a'; Cursor = 15; Target = 'Native' }
             @{ Line = 'Invoke-TestTool -Name ab'; Cursor = 24; Target = 'Parameter' }
             @{ Line = 'Invoke-TestTool -Name:ab'; Cursor = 24; Target = 'Parameter' }
             @{ Line = 'Invoke-TestTool -Other x -Name '; Cursor = 31; Target = 'Parameter' }
@@ -463,12 +463,24 @@ Describe 'Measure-Completer' {
             @{ Line = "& 'probetool' a"; Cursor = 15; Target = 'Native' }
             @{ Line = "& 'Invoke-TestTool' -Name a"; Cursor = 27; Target = 'Parameter' }
             @{ Line = "probetool $([char] 0x2018)a b"; Cursor = 14; Target = 'Native' }
+            @{ Line = 'probetool a"b c"d'; Cursor = 17; Target = 'Native' }
+            @{ Line = 'Invoke-TestTool -Name:ab'; Cursor = 19; Target = 'Parameter' }
+            @{ Line = 'probetool --'; Cursor = 12; Target = 'Native' }
+            @{ Line = 'Invoke-TestTool -Name --'; Cursor = 24; Target = 'Parameter' }
+            @{ Line = 'Invoke-TestTool -Name:--'; Cursor = 24; Target = 'Parameter' }
+            @{ Line = 'Invoke-TestTool -Na --'; Cursor = 22; Target = 'Parameter' }
+            @{ Line = 'Invoke-TestTool -NAME:--'; Cursor = 24; Target = 'Parameter' }
+            @{ Line = 'Invoke-TestTool -Name "--"'; Cursor = 26; Target = 'Parameter' }
+            @{ Line = 'Invoke-TestTool -Name ---'; Cursor = 25; Target = 'Parameter' }
+            @{ Line = 'Invoke-TestTool -Name "-x"'; Cursor = 26; Target = 'Parameter' }
+            @{ Line = 'Invoke-TestTool -Name -- '; Cursor = 25; Target = 'Parameter' }
+            @{ Line = 'Invoke-TestTool a'; Cursor = 17; Target = 'Parameter' }
         ) {
             param($Line, $Cursor, $Target, $WindowsOnly)
 
             if ($WindowsOnly -and -not $IsWindows)
             {
-                Set-ItResult -Skipped -Because 'the .exe and path forms are Windows names'
+                Set-ItResult -Skipped -Because 'a drive-letter path names a program only on Windows'
                 return
             }
 
@@ -499,6 +511,7 @@ Describe 'Measure-Completer' {
             @{ Line = 'probetool (sub)'; Cursor = 15; Text = "The cursor at position 15 is on '(sub)', where PowerShell calls no argument completer." }
             @{ Line = 'probetool $(sub x)'; Cursor = 11; Text = "The cursor at position 11 is on '`$(sub x)', where PowerShell calls no argument completer." }
             @{ Line = 'probetool {a}'; Cursor = 13; Text = "The cursor at position 13 is on '{a}', where PowerShell calls no argument completer." }
+            @{ Line = 'probetool @{a=1}'; Cursor = 16; Text = "The cursor at position 16 is on '@{a=1}', where PowerShell calls no argument completer." }
             @{ Line = 'probetool a > f'; Cursor = 15; Text = "The cursor at position 15 is on 'f', where PowerShell calls no argument completer." }
             @{ Line = 'probetool a; '; Cursor = 13; Text = 'The input text has no command at cursor position 13.' }
             @{ Line = 'probetool a | '; Cursor = 14; Text = 'The input text has no command at cursor position 14.' }
@@ -537,6 +550,18 @@ Describe 'Measure-Completer' {
             @{ Line = "& '' -Name a"; Cursor = 12; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The input text runs '', not 'Invoke-TestTool'." }
             @{ Line = 'Invoke-TestTool -'; Cursor = 17; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 17 is on a parameter name, where PowerShell calls no argument completer." }
             @{ Line = 'Invoke-TestTool -Name a -'; Cursor = 25; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 25 is on a parameter name, where PowerShell calls no argument completer." }
+            @{ Line = 'Invoke-TestTool --'; Cursor = 18; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 18 is on a parameter name, where PowerShell calls no argument completer." }
+            @{ Line = 'Invoke-TestTool -Other --'; Cursor = 25; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 25 is on a parameter name, where PowerShell calls no argument completer." }
+            @{ Line = 'Invoke-TestTool -Name "-"'; Cursor = 25; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 25 is on '`"-`"', a lone dash, where PowerShell calls no argument completer." }
+            @{ Line = "Invoke-TestTool -Name '-'"; Cursor = 25; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 25 is on ''-'', a lone dash, where PowerShell calls no argument completer." }
+            @{ Line = 'Invoke-TestTool -Name `-'; Cursor = 24; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 24 is on '``-', a lone dash, where PowerShell calls no argument completer." }
+            @{ Line = 'Invoke-TestTool -Name:-'; Cursor = 23; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 23 is on '-', a lone dash, where PowerShell calls no argument completer." }
+            @{ Line = 'Invoke-TestTool -Name:"-"'; Cursor = 25; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 25 is on '`"-`"', a lone dash, where PowerShell calls no argument completer." }
+            @{ Line = 'Invoke-TestTool "-"'; Cursor = 19; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 19 is on '`"-`"', a lone dash, where PowerShell calls no argument completer." }
+            @{ Line = 'Invoke-TestTool -Name " -"'; Cursor = 26; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 26 is on '`" -`"', a lone dash, where PowerShell calls no argument completer." }
+            @{ Line = 'Invoke-TestTool -- -Name'; Cursor = 24; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 24 is after '--', where PowerShell calls no argument completer." }
+            @{ Line = 'Invoke-TestTool -- a'; Cursor = 20; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 20 is after '--', where PowerShell calls no argument completer." }
+            @{ Line = 'Invoke-TestTool -Name -- b'; Cursor = 26; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 26 is after '--', where PowerShell calls no argument completer." }
         ) {
             param($Line, $Cursor, $Target, $Text)
 
@@ -554,23 +579,27 @@ Describe 'Measure-Completer' {
             @($CompleterMeasureCalls).Count | Should -Be 0
         }
 
-        It 'measures <Line> anyway, where the engine does not call the Name completer' -TestCases @(
-            @{ Line = 'Invoke-TestTool -Name a -Name b'; Cursor = 31; Word = 'b' }
-            @{ Line = 'Invoke-TestTool -Other x'; Cursor = 24; Word = 'x' }
-            @{ Line = 'Invoke-TestTool -Other:x'; Cursor = 18; Word = '' }
+        It 'measures <Line> anyway, where the engine does not call the <Target> completer' -TestCases @(
+            @{ Line = 'Invoke-TestTool -Name a -Name b'; Cursor = 31; Word = 'b'; Target = 'Invoke-TestTool:Name' }
+            @{ Line = 'Invoke-TestTool -Other x'; Cursor = 24; Word = 'x'; Target = 'Invoke-TestTool:Name' }
+            @{ Line = 'Invoke-TestTool -Other:x'; Cursor = 18; Word = ''; Target = 'Invoke-TestTool:Name' }
+            @{ Line = 'Invoke-TestTool -- '; Cursor = 19; Word = ''; Target = 'Invoke-TestTool:Name' }
+            @{ Line = 'probetool -- -x'; Cursor = 15; Word = '-x'; Target = 'probetool' }
+            @{ Line = 'probetool [int]::MaxValue'; Cursor = 25; Word = '[int]::MaxValue'; Target = 'probetool' }
         ) {
-            param($Line, $Cursor, $Word)
+            param($Line, $Cursor, $Word, $Target)
 
             Register-TestProbeTool
+            $targetParameters = if ($Target -eq 'probetool') { @{ CommandName = 'probetool'; Native = $true } } else { @{ CommandName = 'Invoke-TestTool'; ParameterName = 'Name' } }
 
             $null = TabExpansion2 -InputScript $Line -CursorColumn $Cursor
-            @($CompleterMeasureCalls).Count | Should -Be 0 -Because 'the engine does not call the Name completer for this line'
+            @(Get-TestCall -Target $Target).Count | Should -Be 0 -Because "the engine does not call the $Target completer for this line"
 
-            $records = @(Measure-Completer -CommandName 'Invoke-TestTool' -ParameterName 'Name' -InputText $Line -CursorPosition $Cursor)
+            $records = @(Measure-Completer @targetParameters -InputText $Line -CursorPosition $Cursor)
 
             $records.Count | Should -Be 1
             $records[0].WordToComplete | Should -BeExactly $Word
-            @(Get-TestCall -Target 'Invoke-TestTool:Name').Word | Should -Be @($Word)
+            @(Get-TestCall -Target $Target).Word | Should -Be @($Word)
         }
 
         It 'passes each catool target its default line when -InputText is omitted' {
@@ -736,6 +765,25 @@ Describe 'Measure-Completer' {
             $aliasOutput[0].Exception.Message | Should -BeExactly "Failed to measure the completer 'catool'. The input text runs 'catoolalias', not 'catool'."
             $nameOutput.Count | Should -Be 1
             $nameOutput[0].Exception.Message | Should -BeExactly "Failed to measure the completer 'Invoke-CaTool:Name'. The cursor at position 19 is on a parameter name, where PowerShell calls no argument completer."
+            @($CompleterMeasureCalls).Count | Should -Be 0
+        }
+
+        It 'refuses <Line> for the -Name target with one per-target error, <Reason>' -TestCases @(
+            @{ Line = 'Invoke-CaTool -'; Reason = 'the parameter-name text'; Text = 'The cursor at position 15 is on a parameter name, where PowerShell calls no argument completer.' }
+            @{ Line = 'Invoke-CaTool -Name "-"'; Reason = 'the lone-dash text'; Text = "The cursor at position 23 is on '`"-`"', a lone dash, where PowerShell calls no argument completer." }
+            @{ Line = 'Invoke-CaTool -- -Name'; Reason = 'the after-dash-dash text'; Text = "The cursor at position 22 is after '--', where PowerShell calls no argument completer." }
+        ) {
+            param($Line, $Text)
+
+            Register-TestInvokeCaTool
+
+            $output = @(Measure-Completer -CommandName 'Invoke-CaTool' -ParameterName 'Name' -InputText $Line -ErrorAction Continue 2>&1)
+
+            $output.Count | Should -Be 1
+            $output[0] | Should -BeOfType ([System.Management.Automation.ErrorRecord])
+            $output[0].FullyQualifiedErrorId | Should -Be 'CompleterMeasureFailed,Measure-Completer'
+            $output[0].TargetObject | Should -BeExactly 'Invoke-CaTool:Name'
+            $output[0].Exception.Message | Should -BeExactly "Failed to measure the completer 'Invoke-CaTool:Name'. $Text"
             @($CompleterMeasureCalls).Count | Should -Be 0
         }
     }
@@ -1160,7 +1208,7 @@ $records = @($output | Where-Object { $_ -is [CompleterActions.CompleterMeasurem
             $measureErrors.Count | Should -Be 0
         }
 
-        It 'counts an item whose text cannot be taken as a result and writes nothing to the caller''s error stream' {
+        It 'counts an item whose text cannot be taken as discarded and writes nothing to the caller''s error stream' {
             $null = Register-Completer -CommandName 'measuretostring' -Native -ScriptBlock {
                 param($wordToComplete, $commandAst, $cursorPosition)
 
@@ -1173,11 +1221,42 @@ $records = @($output | Where-Object { $_ -is [CompleterActions.CompleterMeasurem
 
             $output.Count | Should -Be 1
             $output[0] | Should -BeOfType ([CompleterActions.CompleterMeasurement])
-            $output[0].ResultCount | Should -Be 2
-            $output[0].DiscardedCount | Should -Be 1
+            $output[0].ResultCount | Should -Be 1
+            $output[0].DiscardedCount | Should -Be 2
             $output[0].ErrorCount | Should -Be 0
             $output[0].Error | Should -BeExactly ''
             $measureErrors.Count | Should -Be 0
+        }
+
+        It 'leaves the errors of the <Case> completer in $Error, and writes none to -ErrorVariable or the caller''s error stream' -TestCases @(
+            @{ Case = 'Write-Error'; Message = 'x'; Completer = { param($wordToComplete, $commandAst, $cursorPosition) Write-Error 'x'; 'after' } }
+            @{ Case = 'throw'; Message = 'boom'; Completer = { param($wordToComplete, $commandAst, $cursorPosition) throw 'boom' } }
+        ) {
+            param($Message, $Completer)
+
+            $null = Register-Completer -CommandName 'measureerrorlist' -Native -ScriptBlock $Completer
+            # $Error keeps at most $MaximumErrorCount entries, newest first, so the new entries are those before the newest old one.
+            $newestBefore = if ($Error.Count -gt 0) { $Error[0] } else { $null }
+
+            $output = @(Measure-Completer -CommandName 'measureerrorlist' -Native -ErrorAction Continue -ErrorVariable measureErrors 2>&1)
+
+            $added = [System.Collections.Generic.List[object]]::new()
+            foreach ($entry in $Error)
+            {
+                if ([object]::ReferenceEquals($entry, $newestBefore))
+                {
+                    break
+                }
+
+                $added.Add($entry)
+            }
+
+            $output.Count | Should -Be 1 -Because 'no error record reaches the caller''s error stream'
+            $output[0] | Should -BeOfType ([CompleterActions.CompleterMeasurement])
+            $measureErrors.Count | Should -Be 0
+            $added.Count | Should -BeGreaterThan 0
+            @($added | ForEach-Object { $exception = if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception } else { $_ }; $exception.GetBaseException().Message }) |
+                Should -Contain $Message
         }
 
         It 'keeps ErrorCount and Error to the completer''s own errors when it also writes discarded items' {
@@ -1235,8 +1314,14 @@ $records = @($output | Where-Object { $_ -is [CompleterActions.CompleterMeasurem
             @{ Case = "'zz' and a string whose ToString script method returns ''"; ResultCount = 1; DiscardedCount = 1; OlderEngineFailure = [System.ArgumentNullException]; Completer = { param($wordToComplete, $commandAst, $cursorPosition) 'zz'; 'x' | Add-Member -MemberType ScriptMethod -Name ToString -Value { '' } -Force -PassThru } }
             @{ Case = "'zz' and a CompletionResult whose ToString script method returns ''"; ResultCount = 2; DiscardedCount = 0; OlderEngineFailure = $null; Completer = { param($wordToComplete, $commandAst, $cursorPosition) 'zz'; [System.Management.Automation.CompletionResult]::new('cc') | Add-Member -MemberType ScriptMethod -Name ToString -Value { '' } -Force -PassThru } }
             @{ Case = "'zz' and a custom object with a property"; ResultCount = 2; DiscardedCount = 0; OlderEngineFailure = $null; Completer = { param($wordToComplete, $commandAst, $cursorPosition) 'zz'; [pscustomobject] @{ a = 1 } } }
+            @{ Case = "a single ''"; ResultCount = 0; DiscardedCount = 1; Single = $true; OlderEngineFailure = [System.ArgumentNullException]; Completer = { param($wordToComplete, $commandAst, $cursorPosition) '' } }
+            @{ Case = 'a single $null'; ResultCount = 0; DiscardedCount = 1; Single = $true; OlderEngineFailure = [System.NullReferenceException]; Completer = { param($wordToComplete, $commandAst, $cursorPosition) $null } }
+            @{ Case = "a single [pscustomobject]''"; ResultCount = 0; DiscardedCount = 1; Single = $true; OlderEngineFailure = [System.ArgumentNullException]; Completer = { param($wordToComplete, $commandAst, $cursorPosition) [pscustomobject] '' } }
+            @{ Case = "`$null and ''"; ResultCount = 0; DiscardedCount = 2; OlderEngineFailure = [System.NullReferenceException]; Completer = { param($wordToComplete, $commandAst, $cursorPosition) $null; '' } }
+            @{ Case = 'a single empty array'; ResultCount = 0; DiscardedCount = 1; OlderEngineFailure = [System.ArgumentNullException]; Completer = { param($wordToComplete, $commandAst, $cursorPosition) , @() } }
+            @{ Case = "'zz' and an object whose ToString() throws"; ResultCount = 1; DiscardedCount = 1; EngineFailure = 'tostring boom'; Completer = { param($wordToComplete, $commandAst, $cursorPosition) 'zz'; [pscustomobject] @{} | Add-Member -MemberType ScriptMethod -Name ToString -Value { throw 'tostring boom' } -Force -PassThru } }
         ) {
-            param($Case, $ResultCount, $DiscardedCount, $OlderEngineFailure, $Completer)
+            param($Case, $ResultCount, $DiscardedCount, $Single, $OlderEngineFailure, $EngineFailure, $Completer)
 
             $null = Register-Completer -CommandName 'measurecount' -Native -ScriptBlock $Completer
 
@@ -1249,14 +1334,23 @@ $records = @($output | Where-Object { $_ -is [CompleterActions.CompleterMeasurem
 
             # A native completer that makes no match falls back to file names, so the engine completes in an empty directory.
             $emptyDirectory = New-Item -ItemType Directory -Path (Join-Path -Path $TestDrive -ChildPath 'measurecount') -Force
+            $oneFileDirectory = New-Item -ItemType Directory -Path (Join-Path -Path $TestDrive -ChildPath 'measurecountonefile') -Force
+            $null = New-Item -ItemType File -Path (Join-Path -Path $oneFileDirectory.FullName -ChildPath 'onefile.txt') -Force
+            $isOlderEngine = [version]::new($PSVersionTable.PSVersion.Major, $PSVersionTable.PSVersion.Minor) -lt [version] '7.7'
             Push-Location -LiteralPath $emptyDirectory.FullName
 
             try
             {
+                if ($EngineFailure)
+                {
+                    # Every engine takes an item's text without a guard, outside the try around the completer's call.
+                    $thrown = { TabExpansion2 -InputScript 'measurecount ' -CursorColumn 13 } | Should -Throw -PassThru
+                    $thrown.Exception.GetBaseException().Message | Should -BeExactly $EngineFailure
+                }
                 # PowerShell 7.4 to 7.6 read each item's BaseObject without a null check and make a CompletionResult, which refuses
                 # empty text, of every other item, outside the try of CommandCompletion.CompleteInput, so a $null or an empty item
                 # fails the whole completion.
-                if ($null -ne $OlderEngineFailure -and [version]::new($PSVersionTable.PSVersion.Major, $PSVersionTable.PSVersion.Minor) -lt [version] '7.7')
+                elseif ($null -ne $OlderEngineFailure -and $isOlderEngine)
                 {
                     $thrown = { TabExpansion2 -InputScript 'measurecount ' -CursorColumn 13 } | Should -Throw -PassThru
                     $thrown.Exception.GetBaseException() | Should -BeOfType $OlderEngineFailure
@@ -1264,6 +1358,15 @@ $records = @($output | Where-Object { $_ -is [CompleterActions.CompleterMeasurem
                 else
                 {
                     @((TabExpansion2 -InputScript 'measurecount ' -CursorColumn 13).CompletionMatches).Count | Should -Be $ResultCount
+
+                    # PowerShell 7.7 falls back to file names when every item is discarded, except for a single $null or a
+                    # single item whose base object is '', which it takes as completed with no results.
+                    if ($ResultCount -eq 0 -and $DiscardedCount -gt 0)
+                    {
+                        Set-Location -LiteralPath $oneFileDirectory.FullName
+                        $expectedMatch = if ($Single) { '' } else { 'onefile.txt' }
+                        (@((TabExpansion2 -InputScript 'measurecount ' -CursorColumn 13).CompletionMatches | ForEach-Object ListItemText) -join '|') | Should -BeExactly $expectedMatch
+                    }
                 }
             }
             finally
