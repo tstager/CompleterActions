@@ -63,15 +63,16 @@ and the first of these rules that applies decides it:
   registered is reported as not found.
 - `Pending`: nothing changes and no confirmation is asked. `-Verbose` says it
   is already pending, and `-PassThru` returns the current record.
-- `Stale`, or `Failed` with a live value created outside the module: an error.
+- `Stale` or `Failed` with a live value created outside the module: an error.
   Use `Register-Completer -Force` to register it again, or
-  `Unregister-Completer -AllowUnmanaged` to remove an outside value.
+  `Unregister-Completer -AllowUnmanaged` to remove the outside value.
 - Registered with `Register-Completer -FromGenerator`: an error, because
   there is no script to reload. It names the generator and gives the line
   that runs it again,
   `Register-Completer -CommandName <names> -FromGenerator '<generator>' -Force`,
   where `<names>` is every target registered from that generator and each
   single quote in the generator is doubled, so the line runs as written.
+- `Stale`: an error. Use `Register-Completer -Force` to register it again.
 - Registered from a script block, with no `ScriptPath`: an error, because
   there is nothing to reload.
 - `ScriptPath` no longer exists: an error. Restore the script, or remove the

@@ -528,6 +528,38 @@ Describe 'Generator runner' {
                 $FilePath -eq $script:PwshPath -and $TimeoutSeconds -eq 5 -and ($ArgumentList -join '|') -eq '-NoProfile'
             }
         }
+
+        It 'runs a program whose path holds a space, quoted after &' {
+            # A link named with a space stands for $PSHOME, whose path has none on the CI runners.
+            $link = Join-Path -Path $TestDrive -ChildPath 'p s'
+            $null = New-Item -ItemType ($IsWindows ? 'Junction' : 'SymbolicLink') -Path $link -Target $PSHOME
+
+            try
+            {
+                $programPath = Join-Path -Path $link -ChildPath (Split-Path -Path $script:PwshPath -Leaf)
+                $run = Write-TestGenerator -StandardOutput $script:ValidScriptBytes
+                $generator = $run.Generator.Replace((ConvertTo-TestQuotedText -Value $script:PwshPath), (ConvertTo-TestQuotedText -Value $programPath))
+
+                $call = Invoke-TestCall -ScriptBlock { Invoke-TestGenerator -Generator $generator }
+            }
+            finally
+            {
+                # Only the link is deleted, never the folder it points at.
+                if ($IsWindows)
+                {
+                    [System.IO.Directory]::Delete($link)
+                }
+                else
+                {
+                    [System.IO.File]::Delete($link)
+                }
+            }
+
+            $call.Message | Should -BeNullOrEmpty
+            $call.Output | Should -HaveCount 1
+            $call.Output[0].Text | Should -BeExactly $script:ValidScript
+            Test-Path -LiteralPath $run.MarkerPath | Should -BeTrue
+        }
     }
 
     Context 'Checking the printed text' {
@@ -626,7 +658,7 @@ Describe 'Register-Completer -FromGenerator' {
     BeforeAll {
         $script:ShapeFixturePath = Join-Path -Path $PSScriptRoot -ChildPath 'Fixtures/Generator/Write-CompletionScript.ps1'
         $script:GeneratorNames = @(
-            'cagen', 'cacheck', 'cafail', 'caerror', 'catabtime', 'catabtimeinner', 'caexport',
+            'cagen', 'cacheck', 'cafail', 'caflow', 'caerror', 'catabtime', 'catabtimeinner', 'caexport',
             'clapdemo', 'clapdemo2', 'cobrademo', 'justdemo', 'typerdemo', 'cademo', 'cademo2', 'cademo3'
         )
 
@@ -780,9 +812,12 @@ Register-ArgumentCompleter -Native -CommandName 'catabtime' -ScriptBlock {
             }
         }
 
+        # The functions and aliases visible here and the names of the global variables, leaving out the
+        # automatic variables the engine sets as commands run.
         function Get-TestGlobalCommandSnapshot
         {
             @(Get-ChildItem -LiteralPath 'Function:\', 'Alias:\' | ForEach-Object -MemberName PSPath | Sort-Object)
+            @(Get-Variable -Scope Global | Where-Object -Property Name -NotIn -Value '?', '^', '$', '_', 'Error', 'LASTEXITCODE', 'Matches', 'StackTrace' | ForEach-Object -Process { "Variable:\$($_.Name)" } | Sort-Object)
         }
 
         function Get-TestModuleFunctionSnapshot
@@ -813,7 +848,7 @@ Register-ArgumentCompleter -Native -CommandName 'catabtime' -ScriptBlock {
         $moduleFunctionsAfter = Get-TestModuleFunctionSnapshot
         Invoke-TestNativeEntryCleanup
 
-        $globalCommandsAfter | Should -Be $script:GlobalCommandsBefore -Because 'a generator adds no global function or alias'
+        $globalCommandsAfter | Should -Be $script:GlobalCommandsBefore -Because 'a generator adds no global function, alias, or variable'
         $moduleFunctionsAfter | Should -Be $script:ModuleFunctionsBefore -Because 'a generator leaves the functions of CompleterActions as they were'
     }
 
@@ -983,6 +1018,34 @@ foreach ($case in $cases.GetEnumerator())
             {
                 $call.Warnings | Should -BeNullOrEmpty
             }
+        }
+
+        It 'fails with the could-not-be-started text for a script on the PATH without the execute bit, and registers nothing' {
+            if ($IsWindows)
+            {
+                Set-ItResult -Skipped -Because 'execute bits exist on Linux and macOS only'
+                return
+            }
+
+            $directory = Join-Path -Path $TestDrive -ChildPath ([guid]::NewGuid().ToString('N'))
+            $null = New-Item -ItemType Directory -Path $directory
+            $programPath = Join-Path -Path $directory -ChildPath 'cagen'
+            Set-Content -LiteralPath $programPath -Value @('#!/bin/sh', "printf '%s\n' `"$($script:ValidScript.TrimEnd())`"")
+            $savedPath = $env:PATH
+
+            try
+            {
+                $env:PATH = $directory
+                $call = Invoke-TestRegistration -CommandName 'cagen' -Generator 'cagen'
+            }
+            finally
+            {
+                $env:PATH = $savedPath
+            }
+
+            $call.Message | Should -Match ('^' + [regex]::Escape("Failed to register completers from the generator 'cagen'. '$programPath' could not be started: "))
+            $call.Records | Should -BeNullOrEmpty
+            Get-Completer -CommandName 'cagen' -Native | Should -BeNullOrEmpty
         }
     }
 
@@ -1184,6 +1247,72 @@ foreach ($case in $cases.GetEnumerator())
             $call.Message | Should -BeExactly "Failed to register completers from the generator '$generator'. The script the generator printed failed: The second stage of justdemo failed."
             $after | Should -Be $Value
             Get-Completer -CommandName 'justdemo' -Native | Should -BeNullOrEmpty
+        }
+
+        It 'ends the text at a top-level <Statement> and registers what it recorded, leaving the caller''s loop running' -TestCases @(
+            @{ Statement = 'break' }
+            @{ Statement = 'continue' }
+        ) {
+            $run = Get-TestTextGenerator -Text "Register-ArgumentCompleter -Native -CommandName 'caflow' -ScriptBlock { 'x' }`n$Statement`nthrow 'caflow ran on'"
+            $calls = [System.Collections.Generic.List[object]]::new()
+
+            foreach ($pass in 1, 2)
+            {
+                $calls.Add((Invoke-TestRegistration -CommandName 'caflow' -Generator $run.Generator))
+            }
+
+            $calls | Should -HaveCount 2 -Because 'the statement ends the text, not this loop'
+            @($calls.Message | Where-Object -FilterScript { $_ }) | Should -BeNullOrEmpty
+            @($calls.Records.RuntimeKey) | Should -Be @('caflow', 'caflow')
+            (Get-Completer -CommandName 'caflow' -Native).Generator | Should -BeExactly $run.Generator
+        }
+
+        It 'fails a text that reaches a top-level <Statement> before it registers anything, and puts back the variable it set' -TestCases @(
+            @{ Statement = 'break' }
+            @{ Statement = 'continue' }
+        ) {
+            $run = Get-TestTextGenerator -Text "`$env:CAFLOW_TEST = 'set'`n$Statement`nRegister-ArgumentCompleter -Native -CommandName 'caflow' -ScriptBlock { 'x' }"
+            $calls = [System.Collections.Generic.List[object]]::new()
+
+            try
+            {
+                foreach ($pass in 1)
+                {
+                    $calls.Add((Invoke-TestRegistration -CommandName 'caflow' -Generator $run.Generator))
+                }
+
+                $after = [System.Environment]::GetEnvironmentVariable('CAFLOW_TEST')
+            }
+            finally
+            {
+                [System.Environment]::SetEnvironmentVariable('CAFLOW_TEST', [NullString]::Value)
+            }
+
+            $calls | Should -HaveCount 1
+            $calls[0].Message | Should -BeExactly "Failed to register completers from the generator '$($run.Generator)'. The script the generator printed registered no completer."
+            $after | Should -BeNullOrEmpty
+            Get-Completer -CommandName 'caflow' -Native | Should -BeNullOrEmpty
+        }
+
+        It 'puts back the variable the text set when a labeled break in it leaves the call, and registers nothing' {
+            $run = Get-TestTextGenerator -Text "`$env:CAFLOW_TEST = 'set'`nRegister-ArgumentCompleter -Native -CommandName 'caflow' -ScriptBlock { 'x' }`nbreak caflowouter"
+
+            try
+            {
+                :caflowouter foreach ($pass in 1)
+                {
+                    $null = Invoke-TestRegistration -CommandName 'caflow' -Generator $run.Generator
+                }
+
+                $after = [System.Environment]::GetEnvironmentVariable('CAFLOW_TEST')
+            }
+            finally
+            {
+                [System.Environment]::SetEnvironmentVariable('CAFLOW_TEST', [NullString]::Value)
+            }
+
+            $after | Should -BeNullOrEmpty
+            Get-Completer -CommandName 'caflow' -Native | Should -BeNullOrEmpty
         }
     }
 
@@ -1452,6 +1581,16 @@ foreach ($case in $cases.GetEnumerator())
             $stale.State | Should -Be 'Stale'
             $stale.Generator | Should -BeExactly $shape.Generator
         }
+
+        It 'keeps Trusted True for a piped object that is not a registration record but has a Generator property, as 3.1.0 does' {
+            $inputObject = [pscustomobject] @{ CommandName = 'cagen'; Native = $true; ScriptBlock = { 'c' }; Trusted = $true; Generator = 'something' }
+
+            $record = $inputObject | Register-Completer -PassThru
+
+            $record.Trusted | Should -BeTrue
+            $record.Generator | Should -BeExactly ''
+            (Get-Completer -CommandName 'cagen' -Native).Trusted | Should -BeTrue
+        }
     }
 
     Context 'Generator records in the other commands' {
@@ -1504,6 +1643,25 @@ foreach ($case in $cases.GetEnumerator())
             @($after.State) | Should -Be @('Active', 'Active')
             @($after.Generator) | Should -Be @($generator, $generator)
             [object]::ReferenceEquals((Get-TestRuntimeBlock -Name 'cademo'), $before) | Should -BeFalse -Because 'the generator ran again'
+        }
+
+        It 'refuses Reset-Completer on a generator record removed outside the module with the generator text, and the line it suggests runs as printed' {
+            $generator = $script:CademoShape.Generator
+            $line = "Register-Completer -CommandName cademo, cademo2 -FromGenerator '$($generator.Replace("'", "''"))' -Force"
+            InModuleScope -ModuleName 'CompleterActions' -ScriptBlock { $null = Remove-RuntimeCompleterRegistration -CommandName 'cademo' -Native }
+            (Get-Completer -CommandName 'cademo' -Native).State | Should -Be 'Stale'
+
+            $resetErrors = @(Reset-Completer -CommandName 'cademo' -Native -ErrorAction Continue 2>&1)
+
+            $resetErrors | Should -HaveCount 1
+            $resetErrors[0].FullyQualifiedErrorId | Should -BeLike 'CompleterResetFailed,*'
+            $resetErrors[0].Exception.Message | Should -BeExactly "Failed to reset the completer 'cademo'. The completer registration 'cademo' was registered from the generator '$generator', so there is no script to reload. Run $line to run the generator again."
+
+            & ([scriptblock]::Create($line))
+
+            $after = @(Get-Completer -CommandName 'cademo', 'cademo2' -Native)
+            @($after.State) | Should -Be @('Active', 'Active')
+            @($after.Generator) | Should -Be @($generator, $generator)
         }
 
         It 'leaves generator records out of Export-CompleterSet without input, with one warning each, and a script-block record out without one' {

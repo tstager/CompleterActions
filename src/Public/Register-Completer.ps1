@@ -162,9 +162,11 @@ has only one of them names the target whose runtime key is that key, apart
 from letter case, whether or not it is registered. Such an object is rejected
 while a registered target of its kind has the key under a name that the
 lowercasing merged into it, such as a name spelled with the Kelvin sign
-(U+212A) for a key spelled with the letter k. A record that carries a
-Generator is not carried as trusted: the record built from its script block is
-no generator's, so its Generator is empty and Trusted is False.
+(U+212A) for a key spelled with the letter k. A generator's record from
+Get-Completer is not carried as trusted: with -Force it is replaced by the
+record built from its script block, which is no generator's, so its Generator
+is empty and Trusted is False. Without -Force, a generator's record whose script
+block is still the target's live completer is kept as it is.
 
 .PARAMETER CommandName
 Specifies one or more command names whose completers should be registered.
@@ -237,8 +239,10 @@ defines a function or filter named TabExpansion or TabExpansion2, defines a
 global: function, or calls neither Register-ArgumentCompleter nor
 Invoke-Expression. The text then runs once, as one script block dot-sourced in
 a new capture module, with the Stop error preference, so any error fails the
-call. In that module Register-ArgumentCompleter records each registration
-instead of writing it, and Set-PSReadLineKeyHandler, Remove-PSReadLineKeyHandler,
+call; the preference is read-only there, so a text that assigns
+$ErrorActionPreference at its top level fails too. In that module
+Register-ArgumentCompleter records each registration instead of writing it,
+and Set-PSReadLineKeyHandler, Remove-PSReadLineKeyHandler,
 Set-PSReadLineOption, Import-Module, and Set-Alias or New-Alias with -Scope
 Global do nothing, with one warning for each of them called. Afterwards the
 recorder, those commands, and the Stop preference are removed from the module,
@@ -529,12 +533,11 @@ function Register-Completer
                 $resolvedInputs = @($InputObject | Resolve-CompleterInputObject -RequireScriptBlock)
 
                 # A generator's record is trusted because its generator ran; the record
-                # built from its script block is no generator's.
+                # built from its script block is no generator's. Any other object keeps
+                # its Trusted value, as in 3.1.0.
                 foreach ($resolvedInput in $resolvedInputs)
                 {
-                    $generatorProperty = $resolvedInput.InputObject.PSObject.Properties['Generator']
-
-                    if ($null -ne $generatorProperty -and -not [string]::IsNullOrEmpty([string] $generatorProperty.Value))
+                    if ($resolvedInput.InputObject -is [CompleterActions.CompleterRegistration] -and -not [string]::IsNullOrEmpty($resolvedInput.InputObject.Generator))
                     {
                         $resolvedInput.Trusted = $false
                     }

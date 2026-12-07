@@ -1765,6 +1765,7 @@ Register-ArgumentCompleter -Native -CommandName 'capturekept' -ScriptBlock {
         & $module { Get-Variable -Name 'ErrorActionPreference' -Scope Script -ErrorAction SilentlyContinue } | Should -BeNullOrEmpty
         & $module { $ErrorActionPreference } | Should -Be (Get-Variable -Name 'ErrorActionPreference' -Scope Global).Value
         & $module { Get-Variable -Name '__CompleterActions*' -Scope Script } | Should -BeNullOrEmpty
+        @(& $module { $script:args }).Count | Should -Be 0 -Because 'the module''s $args no longer holds the text or the neutralised names'
 
         & $module { Test-Path -LiteralPath 'Function:\Get-CaptureKeptValue' } | Should -BeTrue
         @(& $result.Session.Definitions[0].ScriptBlock) | Should -Be @('kept', 'state')

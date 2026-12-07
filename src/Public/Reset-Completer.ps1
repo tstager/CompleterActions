@@ -219,15 +219,17 @@ function Reset-Completer
                 {
                     "The module-managed completer registration for '$runtimeKey' is $($managedState.ToLowerInvariant()) and the live runtime registration was created outside this module. Use Register-Completer -Force to replace it, or Unregister-Completer -AllowUnmanaged to remove it."
                 }
-                elseif ($managedState -eq 'Stale')
-                {
-                    "The module-managed completer registration for '$runtimeKey' is stale. Use Register-Completer -Force to register it again."
-                }
                 elseif (-not [string]::IsNullOrEmpty($managedRegistration.Generator))
                 {
+                    # Before the stale branch, so a generator record removed outside the module
+                    # also gets the line that runs its generator again.
                     $generator = $managedRegistration.Generator
                     $names = @((Get-ManagedCompleterRegistrationTable).Values | Where-Object { [string]::Equals($_.Generator, $generator, [System.StringComparison]::Ordinal) } | ForEach-Object -MemberName CommandName)
                     "The completer registration '$runtimeKey' was registered from the generator '$generator', so there is no script to reload. Run Register-Completer -CommandName $($names -join ', ') -FromGenerator '$(ConvertTo-CompleterSingleQuotedText -Value $generator)' -Force to run the generator again."
+                }
+                elseif ($managedState -eq 'Stale')
+                {
+                    "The module-managed completer registration for '$runtimeKey' is stale. Use Register-Completer -Force to register it again."
                 }
                 elseif ([string]::IsNullOrWhiteSpace($managedRegistration.ScriptPath))
                 {
