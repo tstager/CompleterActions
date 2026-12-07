@@ -271,6 +271,8 @@ generator with the same completer text returns its existing record.
 .OUTPUTS
 CompleterActions.CompleterRegistration
 When -PassThru is used, returns CompleterActions.CompleterRegistration records.
+Registrations from -FromGenerator carry the generator string in Generator,
+which is empty on every other record.
 
 .EXAMPLE
 PS> Register-Completer -CommandName demoexe -Native -ScriptBlock $nativeScriptBlock
@@ -302,6 +304,18 @@ PS> Register-Completer -CommandName rustup -FromGenerator 'rustup completions po
 
 Runs rustup once, runs the completion script it prints in a capture module, and
 registers its native completer for rustup as a managed, trusted record.
+
+.EXAMPLE
+PS> Register-Completer -CommandName gh -FromGenerator 'gh completion -s powershell' -PassThru |
+    Format-List CommandName, State, Trusted, Generator
+
+Registers the completion script gh prints and shows the record. The script
+keeps its completer in a variable, registers it without -Native, and calls two
+helper functions it defines. The completer is registered as native, as
+PowerShell stores that form, and finds the helpers in the capture module at
+each tab press. Running the same line again in the session, as a profile
+dot-sourced twice does, is a no-op while gh prints the same completer; after
+an upgrade that changes it, add -Force.
 #>
 function Register-Completer
 {

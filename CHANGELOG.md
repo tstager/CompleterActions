@@ -7,6 +7,96 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+Diagnostics and native generators, additive on the 3.x line. The module
+exports thirteen functions and no alias, and the core assembly keeps
+`AssemblyVersion` 3.0.0.0. Two changes alter what
+`Import-CompleterScript -Trusted` does with a script that 3.1.0 failed to
+import; they are listed under Changed.
+
+### Added
+
+- **`Measure-Completer`.** Calls the registered completer of each target
+  once, the way the engine does, and reports how long it took, what it
+  returned, and any error it raised, one
+  `CompleterActions.CompleterMeasurement` record per target, written as soon
+  as the target is measured. `-CommandName` alone measures every
+  registration of a command; `-Native`, `-ParameterName`, and piped records
+  name targets as for `Reset-Completer`. The command line is `-InputText`
+  with `-CursorPosition`, or a default line per target, and it is turned
+  into the word, command, cursor, and fake bound parameters the engine
+  passes. The completer is called directly, not through `TabExpansion2`,
+  under `$ErrorActionPreference` `Continue`, so an exception the engine
+  would swallow is on the record and a non-terminating error is counted.
+  A `Pending` target is loaded first, and the load is timed apart from the
+  call; a `Stale` or `Failed` target replaced outside the module is called
+  through its live entry and reported `Conflicted`. A target that cannot be
+  measured is a non-terminating `CompleterMeasureFailed` error.
+- **`Register-Completer -FromGenerator`.** A new `Generator` parameter set,
+  `-CommandName <names> -FromGenerator <string>`, registers the PowerShell
+  completion script a tool prints, such as the output of
+  `rustup completions powershell`. The string must be one program and
+  literal arguments; the program is resolved as an application only and
+  run once, as the help probe runs one, and the call fails on a non-zero
+  exit, blank output, more than 1 MiB of output, the 5-second deadline, or
+  a process left holding its output. The printed text is refused before it
+  runs when it does not parse, defines `TabExpansion` or `TabExpansion2`,
+  defines a `global:` function, or calls neither
+  `Register-ArgumentCompleter` nor `Invoke-Expression`. It then runs once
+  in a capture module where `Register-ArgumentCompleter` records the
+  registrations and where the PSReadLine commands, `Import-Module`, and
+  global aliases are not run, with a warning each. The native targets
+  `-CommandName` names are registered all or none, as managed, trusted
+  records. The same generator with the same completer text again is a
+  no-op; anything else over an existing registration needs `-Force`. The
+  printed text is trusted code: the checks are guard rails, not a sandbox.
+  A tool that resolves to a `.cmd`, `.bat`, or `.ps1` shim on Windows
+  cannot be named.
+- **`CompleterActions.CompleterMeasurement`.** A new public type, with a
+  table view whose columns are `Command`, `Parameter`, `State`, `Load (ms)`,
+  `Elapsed (ms)`, `Results`, and `Error`.
+- **`Generator` on `CompleterActions.CompleterRegistration`.** A string
+  property appended after `ScriptText`, which holds the `-FromGenerator`
+  string of a generator record, on its `Stale` record too, and is empty on
+  every other record. A consumer that compares a record's whole property
+  list, such as an `Export-Csv` header, sees one more column; the default
+  table view is unchanged.
+
+### Changed
+
+- **`Import-CompleterScript -Trusted` imports the cobra form.** A
+  `Register-ArgumentCompleter -CommandName <name> -ScriptBlock <block>`
+  call without `-Native`, the shape the completion scripts of `gh`,
+  `kubectl`, and `docker` take, is imported as one native record per name,
+  as PowerShell stores it. 3.1.0 failed such a script with a misleading
+  message. The strict tier still refuses the call.
+- **`Import-CompleterScript -Trusted` names the forms it does not manage.**
+  A script that calls `Register-ArgumentCompleter -ParameterName` without
+  `-CommandName`, or with `-NativeFallback`, fails with a text that names
+  the form, where 3.1.0 failed with a binding message. Every form 3.1.0
+  accepted gives the same records.
+- **`Reset-Completer` on a generator record.** Its `CompleterResetFailed`
+  error names the generator and gives the `Register-Completer` line with
+  `-FromGenerator` and `-Force` that runs it again for every target it
+  registered, instead of the script-block reason.
+- **`Export-CompleterSet` and generator records.** Without input it leaves
+  each generator record out with a warning that names the generator, where
+  it left a script-block record out silently; given one, it fails with a
+  text that says to save the generator's output to a file and register that
+  file.
+
+### Documentation
+
+- `Measure-Completer` has a page of its own, and the help of
+  `Register-Completer`, `Reset-Completer`, `Export-CompleterSet`,
+  `Get-Completer`, and `Import-CompleterScript` describes the new parameter
+  and behaviour. The README's command table and command list name all
+  thirteen commands.
+- `about_Import_Completers` gains REGISTERING A TOOL'S OWN COMPLETION SCRIPT
+  and MEASURING A COMPLETER WITH MEASURE-COMPLETER, and describes the cobra
+  form under THE TRUSTED TIER. `about_Completer_Sets` says what the
+  PSReadLine neutrality promise covers for the two features, and that
+  generator records are not exported.
+
 ## [3.1.0] - 2026-12-05
 
 The stable 3.1.0 release. Same code as 3.1.0-preview1, promoted after the

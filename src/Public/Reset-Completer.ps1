@@ -30,8 +30,11 @@ command goes on with the next target or piped record: a registration the
 module does not manage, a target with nothing registered, a stale record, a
 Failed record whose live runtime value was created outside this module, a
 record registered from a script block rather than a script file, and a record
-whose script file no longer exists. Use -ErrorAction Stop to stop at the first
-error. Each target is its own transaction: if writing the stub or the record
+whose script file no longer exists. A record registered with
+Register-Completer -FromGenerator has no script to reload either; its error
+names the generator and gives the Register-Completer -FromGenerator -Force line
+that runs it again for every target it registered. Use -ErrorAction Stop to
+stop at the first error. Each target is its own transaction: if writing the stub or the record
 fails, the previous runtime value and managed record are restored. The command
 writes only the runtime completer dictionaries and the module's managed table;
 it never hooks key handlers, replaces TabExpansion2, or changes PSReadLine

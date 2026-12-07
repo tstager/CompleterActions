@@ -3,8 +3,9 @@ TOPIC
 
 SYNOPSIS
     Explains how to import standalone completer scripts into this module,
-    which of the two import tiers to use, how to scaffold a new completer
-    script, and how to check and verify a completer script.
+    which of the two import tiers to use, how to register the completion
+    script a tool prints, how to scaffold a new completer script, and how to
+    check, verify, and measure a completer script.
 
 LONG DESCRIPTION
 
@@ -38,7 +39,13 @@ LONG DESCRIPTION
     executes still runs on its first tab press, so a script edited after
     it was registered is checked in its edited form.
 
-    Three more commands support the workflow around the import:
+    A tool that prints its own PowerShell completion script, such as
+    `rustup completions powershell`, needs no script file at all:
+    `Register-Completer -FromGenerator` runs the tool once and registers the
+    script it prints in the trusted tier, as REGISTERING A TOOL'S OWN
+    COMPLETION SCRIPT describes.
+
+    Four more commands support the workflow around the import:
 
     - `New-CompleterScript` writes a new native completer script that
       already conforms to the strict grammar, with subcommand and option
@@ -49,6 +56,9 @@ LONG DESCRIPTION
       fix hint. It is the conformance step.
     - `Test-CompleterRegistration` runs tab completion for an input against a
       registered target and returns the matches. It is the verification step.
+    - `Measure-Completer` calls each registered completer of a command once
+      and reports how long it took, how many results it returned, and any
+      error it raised. It is the diagnosis step.
 
 THE STRICT TIER
 
@@ -101,6 +111,17 @@ THE TRUSTED TIER
       `Register-ArgumentCompleter` call the script makes while it runs is
       captured, whether it sits at script scope, inside a function the script
       calls, or inside a `try` block.
+    - `Register-ArgumentCompleter -CommandName <name> -ScriptBlock <block>`
+      without `-Native` is captured as one native registration per name, as
+      PowerShell stores it. That is the shape the completion scripts of
+      `gh`, `kubectl`, and `docker` take, with the completer in a typed
+      variable and helper functions beside it, so such a script, saved to a
+      file, imports under `-Trusted`. The strict grammar still refuses the
+      call, because it names neither `-Native` nor `-ParameterName`.
+    - A script that registers a completer for a parameter of every command,
+      with `-ParameterName` and no `-CommandName`, or a native fallback
+      completer, with `-NativeFallback`, fails the import with an error that
+      names the form, because the module manages neither kind.
     - The emitted records carry `Trusted` set to `$true`. Strict imports carry
       `Trusted` set to `$false`.
 
@@ -118,6 +139,119 @@ CHOOSING A TIER
       effort.
     - Run `Test-CompleterScript` in either case. It tells you which tier a
       script needs, and its hints show what a strict-tier rewrite would take.
+
+REGISTERING A TOOL'S OWN COMPLETION SCRIPT
+
+    Many command-line tools print their own PowerShell completion script,
+    and a profile usually runs it with a line such as:
+
+        rustup completions powershell | Out-String | Invoke-Expression
+
+    `Register-Completer -FromGenerator` registers the script a tool prints
+    as managed completers instead, in the trusted tier:
+
+        Register-Completer -CommandName rustup `
+            -FromGenerator 'rustup completions powershell'
+
+    In short, the command:
+
+    1. Splits the generator string, which must be one program followed by
+       literal arguments: bare words, quoted strings without variables,
+       numbers, and parameter tokens. Nothing in it is expanded, and a
+       leading `&` allows a quoted program path.
+    2. Resolves the program as an application only, so no function, alias,
+       or script of that name runs. On Windows it must be a console `.exe`
+       or an app execution alias for one. A tool whose name resolves to a
+       `.cmd`, `.bat`, or `.ps1` shim first, such as `npm`, `pnpm`, or
+       `code`, cannot be named; name the console `.exe` the shim starts,
+       when there is one.
+    3. Asks for confirmation under `-Confirm`. Under `-WhatIf` it stops
+       here, so the targets it would register are unknown.
+    4. Runs the program once, without a shell, with standard input closed,
+       the temporary directory as its working directory, `NO_COLOR=1`, and a
+       5-second deadline. The call fails when the program exits with a code
+       other than 0, is still running at the deadline, leaves a process
+       holding its output, or writes nothing but blank text, or more than
+       1048576 bytes, to standard output. Standard error is never the
+       script: a failure quotes its first lines, and a run that succeeds
+       with standard error gives one warning.
+    5. Refuses the printed text before any of it runs when it does not
+       parse, defines a function named `TabExpansion` or `TabExpansion2`,
+       defines a `global:` function, or calls neither
+       `Register-ArgumentCompleter` nor `Invoke-Expression`.
+    6. Runs the text once, as one script block dot-sourced in a new capture
+       module, with the `Stop` error preference, so any error fails the
+       call. There `Register-ArgumentCompleter` records each registration
+       instead of writing it, and `Set-PSReadLineKeyHandler`,
+       `Remove-PSReadLineKeyHandler`, `Set-PSReadLineOption`,
+       `Import-Module`, and `Set-Alias` or `New-Alias` with `-Scope Global`
+       do nothing, with one warning for each one called. Afterwards those
+       stand-ins and the `Stop` preference are removed from the module, so
+       the functions and script variables the text defined stay there for
+       the completer, which runs under the session's preference and reaches
+       the real commands at each tab press. When the text fails, the process
+       environment variables it set or removed are put back as they were;
+       anything else it did stays.
+    7. Registers the native completers `-CommandName` names, all of them or
+       none. The script must register each name natively; its other
+       registrations are not registered, and `-Verbose` lists them. No
+       `.exe` twin is added: a completer for `rustup` also answers
+       `rustup.exe` and a full path, but one for `gh.exe` does not answer
+       `gh`, so `-CommandName gh, gh.exe` fails for a script that registers
+       `gh`.
+
+    The records are `Active` and managed, with `Trusted` set to `$true`, no
+    `ScriptPath`, the capture module as `ImportModule`, and the generator
+    string in `Generator`. Running the same line again is a no-op while the
+    tool prints the same completer, so a profile dot-sourced twice does not
+    fail; another generator string, a completer text that changed after an
+    upgrade, or any other registration of the target needs `-Force`.
+    `Get-Completer`, `Test-CompleterRegistration`, `Measure-Completer`, and
+    `Unregister-Completer` treat a generator record like any managed record.
+    `Reset-Completer` refuses it, because there is no script to reload, and
+    prints the `Register-Completer -FromGenerator -Force` line that runs
+    the generator again. `Export-CompleterSet` leaves it out of a set; save
+    the generator's output to a script file and register that file to put
+    the completer in a set.
+
+    The printed text is trusted code. `-FromGenerator` runs a program you
+    name, once, then runs the PowerShell it printed with your session's full
+    rights, before any record exists. It is the trust of the profile line
+    above. As for that line, the execution policy does not apply to the
+    text, which runs as a script block and is never a file. The strict
+    grammar is never applied.
+
+    The checks are guard rails against accidents, not a sandbox. The checks
+    of the printed text catch the wrong shell's output, text that is not
+    PowerShell, and the known ways a completion script replaces PowerShell's
+    completion entry points. The neutralised commands catch the known
+    session-altering commands when they are called by their plain names.
+    Neither stops code that means to get past them. These get past them:
+
+    - a module-qualified call, such as `PSReadLine\Set-PSReadLineOption`, or
+      `Microsoft.PowerShell.Core\Register-ArgumentCompleter`, which writes
+      the live completer table while the text runs and leaves the entry
+      there even when the call then fails
+    - a call through `& (Get-Command ... -CommandType Cmdlet)`, a .NET call
+      such as `[Microsoft.PowerShell.PSConsoleReadLine]::SetKeyHandler`, or
+      the function and variable drives (`Set-Item Function:global:x`)
+    - a `$global:` assignment, `Set-Variable -Scope Global`, and `Set-Alias`
+      or `New-Alias` with a numeric scope (`-Scope 1` from the text's top
+      level is the global scope)
+    - any text the script runs through `Invoke-Expression`, which skips every
+      check of the printed text, and any program it starts, which is found
+      by ordinary command lookup and runs without the output limit, the
+      deadline, or closed standard input; the script `just` prints runs
+      `just` again this way and passes its output to `Invoke-Expression`
+    - files, the registry, the network, processes, and environment
+      variables, apart from the restore after a failed run
+    - whatever the completer does at each tab press later: the completers
+      `gh`, `kubectl`, and `docker` print run the tool through
+      `Invoke-Expression` on every press, and the one `just` prints embeds
+      the absolute path of `just.exe`
+
+    What the printed text and the capture do in constrained language mode
+    was not verified.
 
 WHEN TO USE IMPORT-COMPLETERSCRIPT
 
@@ -1067,6 +1201,69 @@ VERIFYING REGISTRATIONS WITH TEST-COMPLETERREGISTRATION
     invoking the imported script block in isolation, because it exercises the
     same path a Tab press does.
 
+MEASURING A COMPLETER WITH MEASURE-COMPLETER
+
+    `Test-CompleterRegistration` shows whether Tab produces the right
+    matches. `Measure-Completer` shows why a completion is slow, empty, or
+    failing: it calls each registered completer of the targets you name
+    once, the way the engine does, and returns one
+    `CompleterActions.CompleterMeasurement` record per target with the
+    state, the time the call took, the number of results, the number of
+    errors it wrote, and the error that stopped it:
+
+        Measure-Completer -CommandName git |
+            Sort-Object ElapsedMilliseconds -Descending
+
+    Use `Test-CompleterRegistration` to check and assert on the matches.
+    Use `Measure-Completer` to find the slow, failing, or empty completer
+    among the targets of a command or a whole session, and to see the error
+    a completer raises:
+
+        Get-Completer -State Active, Pending | Measure-Completer |
+            Where-Object { $_.Error -or $_.ResultCount -eq 0 }
+
+    The two run the completer differently. `Test-CompleterRegistration` goes
+    through `TabExpansion2`, as a Tab press does, so it sees what the engine
+    adds and hides: its file-name fallback, and a completer's exception,
+    which the engine swallows. `Measure-Completer` calls the completer's
+    script block directly with the word, command, and cursor the engine
+    would pass for the line, so it can time one target, count only that
+    target's results, report its exception, and time a lazy load apart from
+    the call. It does not return the matches, which
+    `Test-CompleterRegistration -TargetOnly` returns.
+
+    `-CommandName` alone measures every registration of the command;
+    `-Native`, `-ParameterName`, and piped records name targets as they do
+    for `Reset-Completer`. Without `-InputText` each target gets its own
+    line, `'<command> '` or `'<command> -<parameter> '`, with the cursor at
+    the end. With `-InputText` and `-CursorPosition` the word is whatever
+    the cursor sits on, here `bu`:
+
+        Measure-Completer -CommandName Invoke-Build -ParameterName Task `
+            -InputText 'Invoke-Build -Task bu -File ./x.build.ps1' `
+            -CursorPosition 21
+
+    The record carries the state before the call. Measuring a `Pending`
+    target loads its script, as the first Tab press would, and reports the
+    load in `LoadMilliseconds`, apart from the call in
+    `ElapsedMilliseconds`; the target and its `Pending` siblings are
+    `Active` afterwards. A `Stale` or `Failed` target with nothing in the
+    runtime is not called, and its `Error` says why. A target that a
+    completer outside the module replaced is measured through the live
+    entry, as `Conflicted`.
+
+    The completer runs with `$ErrorActionPreference` set to `Continue`, so a
+    non-terminating error is counted in `ErrorCount` and the call goes on.
+    Under a global `Stop` preference the engine returns no matches from
+    such a completer, so a completer that writes an error can measure well
+    and still complete nothing at the prompt. No error of the completer
+    reaches the caller's error stream; `-Verbose` writes each one.
+
+    `Measure-Completer` writes neither the runtime completer table nor the
+    managed state, apart from the lazy load it triggers, and never touches
+    PSReadLine. `Get-Help Measure-Completer -Full` gives the rules for the
+    line and for each state in full.
+
 BASIC WORKFLOW
 
     The normal workflow is:
@@ -1078,7 +1275,8 @@ BASIC WORKFLOW
     3. Import the scripts with `Import-CompleterScript`.
     4. Pipe the results into `Register-Completer`.
     5. Verify with `Test-CompleterRegistration` and inspect with
-       `Get-Completer`.
+       `Get-Completer`. When a completion is slow or empty, measure it with
+       `Measure-Completer`.
     6. Add the script to the repository's set with `Export-CompleterSet`,
        then check the set with `Test-CompleterSet`, which returns nothing
        when the set matches its folder.
@@ -1191,6 +1389,7 @@ SEE ALSO
     Get-Help Import-CompleterScript -Full
     Get-Help Test-CompleterScript -Full
     Get-Help Test-CompleterRegistration -Full
+    Get-Help Measure-Completer -Full
     Get-Help Register-Completer -Full
     Get-Help Get-Completer -Full
     about_CompleterActions_Migration

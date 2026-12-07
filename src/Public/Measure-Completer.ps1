@@ -18,18 +18,33 @@ give one measurement.
 
 The line is -InputText, or for each target '<CommandName> ' or
 '<CommandName> -<ParameterName> ', with the cursor at the end. It is parsed as
-PowerShell and turned into the word, command, and cursor the engine passes. A
+PowerShell and turned into the word, command, and cursor the engine passes.
+The command is the innermost one around the cursor, alone: in
+'echo 1; git sta' it is 'git sta'. The word is the element under the cursor as
+typed, quotes included, the argument of -x:val when the cursor is in it, and a
+quote left open with its closing quote added; between elements it is empty. A
 line where the engine calls no completer fails the call before any target is
-measured. A line that does not run a target, and a cursor on a parameter name
-for a parameter target, fail that target only. Two lines the engine does not
-complete are measured anyway: a line with a binding error, such as
--Name a -Name b, and a cursor in another parameter's argument, such as -Other x
-for the -Name target. Around a parse error at the cursor, such as a comma with
-nothing before it or a parenthesis left open, a line the engine does not
-complete can be measured, and one it completes can be refused. A parameter
-completer gets the fake bound parameters whose arguments evaluate without
-running code; the engine also evaluates variables and arithmetic, which are
-left out. A line the static binder cannot bind, such as one with two
+measured: no command at the cursor, the cursor on the command name, on a
+variable, a splat, a parenthesised expression, a script block, or a
+redirection target, and the cursor on a string that holds a variable, which
+the engine evaluates first, so give the evaluated text instead. A line runs a
+native target when its command is a word or quoted string whose value, file
+name, or file name without extension equals the target's CommandName,
+ignoring case, so git.exe and a full path to it run the git target; an alias
+of a native command does not. It runs a parameter target when its command
+equals the CommandName, ignoring case, or is an alias that resolves to it from
+the global scope, and the completer gets the target's CommandName and
+ParameterName, as the engine passes them for an alias, other casing, or an
+abbreviated parameter. A line that does not run a target, and a cursor on a
+parameter name for a parameter target, fail that target only. Two lines the
+engine does not complete are measured anyway: a line with a binding error,
+such as -Name a -Name b, and a cursor in another parameter's argument, such as
+-Other x for the -Name target. Around a parse error at the cursor, such as a
+comma with nothing before it or a parenthesis left open, a line the engine
+does not complete can be measured, and one it completes can be refused. A
+parameter completer gets the fake bound parameters whose arguments evaluate
+without running code; the engine also evaluates variables and arithmetic,
+which are left out. A line the static binder cannot bind, such as one with two
 parameters given no argument or one positional argument given twice, gives an
 empty table, where the engine passes what it bound.
 
@@ -37,14 +52,47 @@ The completer runs with $ErrorActionPreference 'Continue' whatever the
 caller's preference, so a non-terminating error is counted on the record
 rather than stopping the call; under a global 'Stop' the engine would return no
 matches. A terminating error ends the call and its message is the record's
-Error. Neither reaches the caller's error stream.
+Error. Neither reaches the caller's error stream. -Verbose writes each
+non-terminating error as '<RuntimeKey>' wrote an error: <message>, and one
+Measured line per target. Host, warning, information, and verbose output from
+the completer reach their streams, as at the prompt. -ErrorAction applies to
+the command's own errors only.
 
-Measuring a Pending target loads its script, as the first tab press would, and
-the target and every Pending sibling of the same script become Active, or the
-target becomes Failed. A Stale or Failed target whose runtime entry was
-replaced outside the module is measured through the live entry and reported
-Conflicted. The command writes neither the runtime completer dictionaries nor
-the managed table itself, and it never touches PSReadLine.
+ResultCount is the number of items the completer wrote that are not $null, an
+item that is itself a collection counting once, which is the number of matches
+the engine makes of them. The matches are not on the record;
+Test-CompleterRegistration -TargetOnly shows them. ElapsedMilliseconds times
+the call alone with a high-resolution timer. Each target is called once, so
+the first call of a completer includes the compilation the first tab press
+pays. A completer that blocks, for example on Read-Host, blocks the command as
+it blocks the prompt.
+
+The state is read just before each target is measured, as Get-Completer
+reports it, and is the record's State:
+
+- Active and Discovered: the completer is called.
+- Conflicted: a Stale or Failed record whose runtime entry was replaced
+  outside the module. The live entry is called, as the prompt runs it.
+- Stale with nothing in the runtime: nothing is called, and Error says there
+  is no completer to call.
+- Failed with nothing in the runtime: nothing is loaded or called, and Error
+  is the record's LoadError, which stays unchanged.
+- Pending: the script is loaded, as the first tab press would load it, and
+  LoadMilliseconds times the load alone. The target and every Pending sibling
+  of the same script become Active, and the target is then called. When the
+  load fails, the target becomes Failed, nothing is called, and Error is the
+  new LoadError. When a trusted script registered or removed its own target
+  while it loaded, nothing is called and Error says the load did not activate
+  the target. A sibling measured later in the same call is Active by then.
+
+PowerShell's native fallback completer, which Get-Completer lists as a
+Discovered native record on 7.6 and later, is not measured. A target that
+cannot be measured, one with no registration included, is written as a
+non-terminating CompleterMeasureFailed error, Failed to measure the completer
+'<RuntimeKey>'. <reason>, and the command goes on with the next target.
+Measuring is not a change, so the command has no -WhatIf, but measuring a
+Pending target loads it. The command writes neither the runtime completer
+dictionaries nor the managed table itself, and it never touches PSReadLine.
 
 .PARAMETER InputObject
 Supplies one or more objects that describe the targets to measure, such as

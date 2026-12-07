@@ -633,6 +633,42 @@ Describe 'Register-Completer -FromGenerator' {
         # Importing PSReadLine defines a global function, so it is imported before any snapshot is taken.
         Import-Module -Name 'PSReadLine' -ErrorAction SilentlyContinue
 
+        # The two printed scripts of the capture tests that are not shape fixtures: one calls each of the six
+        # neutralised commands twice, and one registers a completer that writes an error before its match and
+        # one that calls Register-ArgumentCompleter at tab time.
+        $script:NeutralizingScript = @'
+function Get-CaNeutralValue
+{
+    'neutral-alias-match'
+}
+
+Set-Alias -Name 'zzcaneutral' -Value 'Get-CaNeutralValue'
+Import-Module -Name 'zzcanomodule'
+Import-Module -Name 'zzcanomodule' -Global
+Set-PSReadLineKeyHandler -Chord 'Ctrl+Alt+F12' -Function 'MenuComplete'
+Set-PSReadLineKeyHandler -Chord 'Ctrl+Alt+F11' -Function 'MenuComplete'
+Remove-PSReadLineKeyHandler -Chord 'Tab'
+Remove-PSReadLineKeyHandler -Chord 'Enter'
+Set-PSReadLineOption -ContinuationPrompt 'zzca> '
+Set-PSReadLineOption -BellStyle 'None'
+Set-Alias -Name 'zzca' -Value 'Get-Date' -Scope Global
+Set-Alias -Name 'zzca' -Value 'Get-Date' -Scope Global
+New-Alias -Name 'zzcanew' -Value 'Get-Date' -Scope Global
+New-Alias -Name 'zzcanew' -Value 'Get-Date' -Scope Global
+Register-ArgumentCompleter -Native -CommandName 'cacheck' -ScriptBlock { zzcaneutral }
+'@
+        $script:TabTimeScript = @'
+Register-ArgumentCompleter -Native -CommandName 'caerror' -ScriptBlock {
+    Write-Error -Message 'caerror tab-time error'
+    'caerror-match'
+}
+
+Register-ArgumentCompleter -Native -CommandName 'catabtime' -ScriptBlock {
+    Register-ArgumentCompleter -Native -CommandName 'catabtimeinner' -ScriptBlock { 'inner' }
+    'catabtime-match'
+}
+'@
+
         # Returns the generator string that runs the shape fixture in the & form, the '<path> <arguments>'
         # its messages show, and the path of the marker it writes.
         function Get-TestShapeGenerator
@@ -1036,27 +1072,7 @@ foreach ($case in $cases.GetEnumerator())
                 return
             }
 
-            $run = Get-TestTextGenerator -Text @'
-function Get-CaNeutralValue
-{
-    'neutral-alias-match'
-}
-
-Set-Alias -Name 'zzcaneutral' -Value 'Get-CaNeutralValue'
-Import-Module -Name 'zzcanomodule'
-Import-Module -Name 'zzcanomodule' -Global
-Set-PSReadLineKeyHandler -Chord 'Ctrl+Alt+F12' -Function 'MenuComplete'
-Set-PSReadLineKeyHandler -Chord 'Ctrl+Alt+F11' -Function 'MenuComplete'
-Remove-PSReadLineKeyHandler -Chord 'Tab'
-Remove-PSReadLineKeyHandler -Chord 'Enter'
-Set-PSReadLineOption -ContinuationPrompt 'zzca> '
-Set-PSReadLineOption -BellStyle 'None'
-Set-Alias -Name 'zzca' -Value 'Get-Date' -Scope Global
-Set-Alias -Name 'zzca' -Value 'Get-Date' -Scope Global
-New-Alias -Name 'zzcanew' -Value 'Get-Date' -Scope Global
-New-Alias -Name 'zzcanew' -Value 'Get-Date' -Scope Global
-Register-ArgumentCompleter -Native -CommandName 'cacheck' -ScriptBlock { zzcaneutral }
-'@
+            $run = Get-TestTextGenerator -Text $script:NeutralizingScript
             $before = Get-TestPSReadLineSnapshot
 
             $call = Invoke-TestRegistration -CommandName 'cacheck' -Generator $run.Generator
@@ -1071,17 +1087,7 @@ Register-ArgumentCompleter -Native -CommandName 'cacheck' -ScriptBlock { zzcaneu
         }
 
         It 'returns the match of a captured completer that writes an error first, and lets a completer reach the real Register-ArgumentCompleter at tab time' {
-            $run = Get-TestTextGenerator -Text @'
-Register-ArgumentCompleter -Native -CommandName 'caerror' -ScriptBlock {
-    Write-Error -Message 'caerror tab-time error'
-    'caerror-match'
-}
-
-Register-ArgumentCompleter -Native -CommandName 'catabtime' -ScriptBlock {
-    Register-ArgumentCompleter -Native -CommandName 'catabtimeinner' -ScriptBlock { 'inner' }
-    'catabtime-match'
-}
-'@
+            $run = Get-TestTextGenerator -Text $script:TabTimeScript
             $call = Invoke-TestRegistration -CommandName 'caerror', 'catabtime' -Generator $run.Generator
 
             # The completers run under the session's preference, which the suite may have set to Stop.
@@ -1101,6 +1107,44 @@ Register-ArgumentCompleter -Native -CommandName 'catabtime' -ScriptBlock {
             @($errorMatches.CompletionText) | Should -Be @('caerror-match')
             @($tabTimeMatches.CompletionText) | Should -Be @('catabtime-match')
             (Get-Completer -CommandName 'catabtimeinner' -Native).Source | Should -Be 'Discovered'
+        }
+    }
+
+    Context 'PSReadLine' {
+        It 'leaves the PSReadLine key handlers unchanged across registering every capture fixture and measuring its targets' {
+            if ($null -eq (Get-Module -Name 'PSReadLine'))
+            {
+                Set-ItResult -Skipped -Because 'PSReadLine is not loaded in this session'
+                return
+            }
+
+            $registrations = @(
+                @{ Names = @('clapdemo'); Generator = (Get-TestShapeGenerator -Shape 'clap').Generator }
+                @{ Names = @('cobrademo'); Generator = (Get-TestShapeGenerator -Shape 'cobra').Generator }
+                @{ Names = @('justdemo'); Generator = (Get-TestShapeGenerator -Shape 'just').Generator }
+                @{ Names = @('typerdemo'); Generator = (Get-TestShapeGenerator -Shape 'typer').Generator }
+                @{ Names = @('cacheck'); Generator = (Get-TestTextGenerator -Text $script:NeutralizingScript).Generator }
+                @{ Names = @('caerror', 'catabtime'); Generator = (Get-TestTextGenerator -Text $script:TabTimeScript).Generator }
+            )
+            $names = @($registrations | ForEach-Object -Process { $_.Names })
+            $before = @(Get-PSReadLineKeyHandler -Bound -Unbound | ForEach-Object -Process { '{0}={1}' -f $_.Key, $_.Function })
+
+            $messages = @(
+                foreach ($registration in $registrations)
+                {
+                    (Invoke-TestRegistration -CommandName $registration.Names -Generator $registration.Generator).Message
+                }
+            )
+            $records = @(Measure-Completer -CommandName $names -Native)
+
+            $after = @(Get-PSReadLineKeyHandler -Bound -Unbound | ForEach-Object -Process { '{0}={1}' -f $_.Key, $_.Function })
+            @($messages | Where-Object -FilterScript { $_ }) | Should -BeNullOrEmpty
+            @($records.RuntimeKey) | Should -Be $names
+            @($records.State) | Should -Be @($names | ForEach-Object -Process { 'Active' })
+            @($records.ResultCount) | Should -Be @(2, 3, 2, 2, 1, 1, 1)
+            @($records.ErrorCount) | Should -Be @(0, 0, 0, 0, 0, 1, 0)
+            $before.Count | Should -BeGreaterThan 0
+            $after | Should -Be $before
         }
     }
 
@@ -1422,6 +1466,22 @@ Register-ArgumentCompleter -Native -CommandName 'catabtime' -ScriptBlock {
 
             $record.Generator | Should -BeExactly $script:CademoShape.Generator
             @(Test-CompleterRegistration -CommandName 'cademo' -Native -InputText 'cademo ' -TargetOnly).CompletionText | Should -Be @('cademo-one', 'cademo-two')
+        }
+
+        It 'measures the generator records piped from Get-Completer as Active, through their live entries' {
+            $runtimeBlocks = @(Get-TestRuntimeBlock -Name 'cademo'; Get-TestRuntimeBlock -Name 'cademo2')
+
+            $records = @(Get-Completer -State Active | Where-Object -Property Generator -EQ -Value $script:CademoShape.Generator | Measure-Completer)
+
+            @($records.RuntimeKey) | Should -Be @('cademo', 'cademo2')
+            @($records.State) | Should -Be @('Active', 'Active')
+            @($records.ResultCount) | Should -Be @(2, 1)
+            @($records.Error) | Should -Be @('', '')
+            @($records.ErrorCount) | Should -Be @(0, 0)
+            @($records | Where-Object { $null -eq $_.ElapsedMilliseconds -or $null -ne $_.LoadMilliseconds }) | Should -BeNullOrEmpty
+            [object]::ReferenceEquals((Get-TestRuntimeBlock -Name 'cademo'), $runtimeBlocks[0]) | Should -BeTrue
+            [object]::ReferenceEquals((Get-TestRuntimeBlock -Name 'cademo2'), $runtimeBlocks[1]) | Should -BeTrue
+            @((Get-Completer -CommandName 'cademo', 'cademo2' -Native).Generator) | Should -Be @($script:CademoShape.Generator, $script:CademoShape.Generator)
         }
 
         It 'refuses Reset-Completer with one CompleterResetFailed that names both targets and no target of another generator or a script block, and the line it suggests runs as printed' {

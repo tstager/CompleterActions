@@ -52,6 +52,14 @@ capture module. Everything at script scope runs at import time, exactly as it
 would when the script is dot-sourced from a profile. The emitted records carry
 Trusted set to true.
 
+A Register-ArgumentCompleter -CommandName <name> -ScriptBlock <block> call
+without -Native is imported as one native registration per name, as
+PowerShell stores it, so a script in the shape gh, kubectl, and docker print
+imports. A script that registers a completer for a parameter of every command,
+with -ParameterName and no -CommandName, or a native fallback completer, with
+-NativeFallback, fails with an error that names the form, because
+CompleterActions does not manage either.
+
 .OUTPUTS
 CompleterActions.ImportedCompleterRegistration
 Returns CompleterActions.ImportedCompleterRegistration records compatible with

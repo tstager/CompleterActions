@@ -23,7 +23,10 @@ as the first command of a pipeline, exports every managed registration that
 records a ScriptPath. The command cannot see a pipe in front of a function or
 script block that calls it, so a wrapper must pass its input on, for example as
 $input | Export-CompleterSet; otherwise the inner call has no pipe before it
-and exports every managed registration.
+and exports every managed registration. A registration made with
+Register-Completer -FromGenerator has no script file, so that call leaves it
+out with one warning each, which names the generator; a registration made from
+a script block is left out without one.
 
 Script paths are written relative to the set file when both share a root, so a
 repository can carry its set file alongside its scripts; paths on another drive
@@ -69,8 +72,11 @@ The path of the .psd1 file to write. The parent directory must exist.
 .PARAMETER InputObject
 Registration records to export. Each record must describe a target and expose
 the script it came from through a ScriptPath or SourcePath property. Records
-without a script path cannot be expressed in a set and are rejected. A script
-path that is not fully qualified is resolved against the current PowerShell
+without a script path cannot be expressed in a set and are rejected. A record
+registered with Register-Completer -FromGenerator is rejected with an error
+that names its generator: save the generator's output to a file and register
+that file to put the completer in a set. A script path that is not fully
+qualified is resolved against the current PowerShell
 location, as Push-Location sets it, and a path that resolves outside the file
 system is rejected. A provider-qualified path, such as FileSystem::Native.ps1,
 is rejected unless it is fully qualified. A null carries no record and is
