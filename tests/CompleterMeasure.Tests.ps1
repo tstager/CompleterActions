@@ -183,7 +183,7 @@ BeforeAll {
     $script:MeasureCleanupTargets = @(
         @(
             'catool', 'catool.exe', 'other', 'probetool', 'measurelazy', 'measurelazy2', 'measurethrow', 'measureunregister',
-            'measurereregister', 'measurereplaced', 'measureremoved', 'measurediscovered', 'measurethrows', 'measureinner',
+            'measurereregister', 'measurereplaced', 'measureremoved', 'measurediscovered', 'measurethrows', 'measureinner', 'measurestopself', 'measurestoppref',
             'measurestreams', 'measurecount', 'measurenested', 'measuresleep', 'measurebreak', 'measurecontinue', 'measureerroraction',
             'measurekelvin', $script:KelvinName, $script:FallbackKey
         ) | ForEach-Object { @{ CommandName = $_; CompleterType = 'Native' } }
@@ -454,6 +454,7 @@ Describe 'Measure-Completer' {
             @{ Line = 'Invoke-TestTool -Name a` b'; Cursor = 26; Target = 'Parameter' }
             @{ Line = "Invoke-TestTool -Name 'it''s'"; Cursor = 29; Target = 'Parameter' }
             @{ Line = 'Invoke-TestTool -Name a,'; Cursor = 24; Target = 'Parameter' }
+            @{ Line = 'Invoke-TestTool -Name a,-'; Cursor = 25; Target = 'Parameter' }
             @{ Line = 'Invoke-TestTool -Name:ab'; Cursor = 17; Target = 'Parameter' }
             @{ Line = 'Invoke-TestTool -Name:ab'; Cursor = 22; Target = 'Parameter' }
             @{ Line = 'Invoke-TestTool -Name:'; Cursor = 22; Target = 'Parameter' }
@@ -534,6 +535,8 @@ Describe 'Measure-Completer' {
             @{ Line = 'Invoke-TestTool -Name'; Cursor = 21; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 21 is on a parameter name, where PowerShell calls no argument completer." }
             @{ Line = 'Invoke-TestTool -Na'; Cursor = 19; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 19 is on a parameter name, where PowerShell calls no argument completer." }
             @{ Line = "& '' -Name a"; Cursor = 12; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The input text runs '', not 'Invoke-TestTool'." }
+            @{ Line = 'Invoke-TestTool -'; Cursor = 17; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 17 is on a parameter name, where PowerShell calls no argument completer." }
+            @{ Line = 'Invoke-TestTool -Name a -'; Cursor = 25; Target = 'Parameter'; Text = "Failed to measure the completer 'Invoke-TestTool:Name'. The cursor at position 25 is on a parameter name, where PowerShell calls no argument completer." }
         ) {
             param($Line, $Cursor, $Target, $Text)
 
@@ -1133,6 +1136,8 @@ $records = @($output | Where-Object { $_ -is [CompleterActions.CompleterMeasurem
         It 'puts the innermost message of a terminating error, <Message>, on the record and writes nothing to the caller''s error stream' -TestCases @(
             @{ Name = 'measurethrows'; Message = 'boom'; Completer = { param($wordToComplete, $commandAst, $cursorPosition) throw 'boom' } }
             @{ Name = 'measureinner'; Message = 'inner'; Completer = { param($wordToComplete, $commandAst, $cursorPosition) throw [System.InvalidOperationException]::new('outer', [System.FormatException]::new('inner')) } }
+            @{ Name = 'measurestopself'; Message = 'stopped'; Completer = { param($wordToComplete, $commandAst, $cursorPosition) 'first'; Write-Error 'stopped' -ErrorAction Stop } }
+            @{ Name = 'measurestoppref'; Message = 'stopped by the preference'; Completer = { param($wordToComplete, $commandAst, $cursorPosition) $ErrorActionPreference = 'Stop'; Write-Error 'stopped by the preference' } }
         ) {
             param($Name, $Message, $Completer)
 

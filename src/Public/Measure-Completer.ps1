@@ -20,9 +20,11 @@ The line is -InputText, or for each target '<CommandName> ' or
 '<CommandName> -<ParameterName> ', with the cursor at the end. It is parsed as
 PowerShell and turned into the word, command, and cursor the engine passes.
 The command is the innermost one around the cursor, alone: in
-'echo 1; git sta' it is 'git sta'. The word is the element under the cursor as
-typed, quotes included, the argument of -x:val when the cursor is in it, and a
-quote left open with its closing quote added; between elements it is empty. A
+'echo 1; git sta' it is 'git sta'. The word is what the engine passes for the
+element under the cursor: a bare word's value with its escapes and quotes
+removed, a quoted string's value between plain quotes of its kind, which also
+closes a quote left open, a number or parameter token as typed, and the
+argument of -x:val when the cursor is in it; between elements it is empty. A
 line where the engine calls no completer fails the call before any target is
 measured: no command at the cursor, the cursor on the command name, on a
 variable, a splat, a parenthesised expression, a script block, or a
@@ -35,11 +37,14 @@ of a native command does not. It runs a parameter target when its command
 equals the CommandName, ignoring case, or is an alias that resolves to it from
 the global scope, and the completer gets the target's CommandName and
 ParameterName, as the engine passes them for an alias, other casing, or an
-abbreviated parameter. A line that does not run a target, and a cursor on a
-parameter name for a parameter target, fail that target only. Two lines the
-engine does not complete are measured anyway: a line with a binding error,
-such as -Name a -Name b, and a cursor in another parameter's argument, such as
--Other x for the -Name target. Around a parse error at the cursor, such as a
+abbreviated parameter. A line that does not run a target fails that target
+only, and so does, for a parameter target, a cursor on a parameter name or on
+a lone -, where the engine completes parameter names. Two lines the engine
+does not complete are measured anyway: a line with a binding error, such as
+-Name a -Name b, and a cursor in another parameter's argument, such as -Other
+x for the -Name target. A word that names a static member, such as
+[int]::MaxValue, is passed to a native completer, where the engine completes
+the member instead. Around a parse error at the cursor, such as a
 comma with nothing before it or a parenthesis left open, a line the engine
 does not complete can be measured, and one it completes can be refused. A
 parameter completer gets the fake bound parameters whose arguments evaluate
@@ -358,7 +363,9 @@ function Measure-Completer
                     {
                         $reason = "The input text runs '$commandValue', not '$($registration.CommandName)'."
                     }
-                    elseif (-not $registration.IsNative -and $invocation.Element -is [System.Management.Automation.Language.CommandParameterAst])
+                    # A lone dash that is an element of the command itself is completed as a parameter name, as a parameter token is.
+                    elseif (-not $registration.IsNative -and ($invocation.Element -is [System.Management.Automation.Language.CommandParameterAst] -or
+                            ($invocation.Element -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $invocation.Element.StringConstantType -eq 'BareWord' -and $invocation.Element.Extent.Text -eq '-' -and $invocation.Element.Parent -is [System.Management.Automation.Language.CommandAst])))
                     {
                         $reason = "The cursor at position $($invocation.CursorPosition) is on a parameter name, where PowerShell calls no argument completer."
                     }

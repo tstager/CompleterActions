@@ -8,8 +8,9 @@ its own scope, so the caller's preference, local or global, cannot make a
 non-terminating error terminating; a preference set in this module's scope
 would not reach a block bound to the global session state. Non-terminating
 errors are collected instead of being written, and a terminating error ends
-the call and is reported by the message of its innermost exception. A break
-or continue that leaves the block ends the call with no output. Host,
+the call and is reported by the message of its innermost exception; for an
+error a Stop preference made terminating, that of the error it stopped on. A
+break or continue that leaves the block ends the call with no output. Host,
 warning, information, and verbose output reach their streams. The stopwatch
 runs around the call alone.
 
@@ -69,7 +70,15 @@ function Invoke-CompleterMeasuredCall
         }
         catch
         {
-            $call.TerminatingError = $_.Exception.GetBaseException().Message
+            # An error the Stop preference made terminating arrives wrapped; its record holds the error the completer met.
+            $failure = $_.Exception.GetBaseException()
+
+            if ($failure -is [System.Management.Automation.ActionPreferenceStopException])
+            {
+                $failure = $failure.ErrorRecord.Exception.GetBaseException()
+            }
+
+            $call.TerminatingError = $failure.Message
         }
         finally
         {
