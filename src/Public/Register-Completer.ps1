@@ -244,19 +244,18 @@ around it in the text defines, or whose label is not a literal name, which
 would end or skip a loop of the caller without an error. The text then runs
 once, as one script block dot-sourced in a new capture module, with the Stop
 error preference, so any error fails the call; the preference is read-only
-there, so a text that assigns
-$ErrorActionPreference at its top level fails too. An exit, or an unlabeled
-break or continue at its top level, ends the text there, and what it
-registered before is captured. In that module
-Register-ArgumentCompleter records each registration instead of writing it,
-and Set-PSReadLineKeyHandler, Remove-PSReadLineKeyHandler,
-Set-PSReadLineOption, Import-Module, and Set-Alias or New-Alias with -Scope
-Global do nothing, with one warning for each of them called. Afterwards the
-recorder, those commands, and the Stop preference are removed from the module,
-so the captured completers run under the session's preference and reach the
-real commands at each tab press. When the text fails, the process environment
-variables it set or removed are put back as they were; anything else it did
-stays. The script must register at least one completer.
+there, so a text that assigns $ErrorActionPreference at its top level fails too.
+An exit, or an unlabeled break or continue at its top level, ends the text
+there, and what it registered before is captured. In that module
+Register-ArgumentCompleter records each registration instead of writing it, and
+Set-PSReadLineKeyHandler, Remove-PSReadLineKeyHandler, Set-PSReadLineOption,
+Import-Module, and Set-Alias or New-Alias with -Scope Global do nothing, with
+one warning for each of them called. Afterwards the recorder, those commands,
+and the Stop preference are removed from the module, so the captured completers
+run under the session's preference and reach the real commands at each tab
+press. When the text fails, the process environment variables it set or removed
+are put back as they were; anything else it did stays. The script must register
+at least one completer.
 
 Under -WhatIf the program does not run, so the targets it would register are
 unknown until it runs; a string or a program that would be refused is refused

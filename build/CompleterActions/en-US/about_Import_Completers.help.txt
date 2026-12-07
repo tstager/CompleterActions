@@ -1247,13 +1247,14 @@ MEASURING A COMPLETER WITH MEASURE-COMPLETER
     throws, on which every engine fails the completion, so it is never a
     match. Both counts are the same on every engine. A `DiscardedCount`
     above 0 means the completer writes items PowerShell 7.7 ignores and
-    PowerShell 7.4 to 7.6 fail on: those engines fail on a `$null` or an
-    empty item, so pressing Tab offers nothing from that completer. The one
-    exception is a single item whose base object is `''` but whose text is
-    not empty, which PowerShell 7.4 to 7.6 complete with its text; the
-    counts follow 7.7. When every item is discarded, PowerShell 7.7 falls
-    back as it does for a completer that writes nothing, for example to
-    file names, unless the completer writes a single `$null` or a single
+    PowerShell 7.4 to 7.6 fail on, a `$null` or an empty item, or an item
+    whose `ToString()` throws, which every engine fails on; an engine that
+    fails on an item offers nothing from that completer when Tab is pressed.
+    The one exception is a single item whose base object is `''` but whose
+    text is not empty, which PowerShell 7.4 to 7.6 complete with its text;
+    the counts follow 7.7. When every item is discarded, PowerShell 7.7
+    falls back as it does for a completer that writes nothing, for example
+    to file names, unless the completer writes a single `$null` or a single
     item whose base object is `''`, which 7.7 takes as completed with no
     results.
 
@@ -1286,8 +1287,12 @@ MEASURING A COMPLETER WITH MEASURE-COMPLETER
     element after `--`, which ends the parameters (`-- a`, `-Name -- b`).
     `--` written as the argument of the target's own parameter, directly
     after it (`-Name --`) or attached to it (`-Name:--`), is the word the
-    engine passes, and it is measured; after another parameter
-    (`-Other --`) it is refused.
+    engine passes, and it is measured; after another parameter (`-Other --`)
+    it is refused. These rules look at the tokens around the cursor, not at
+    how the engine binds the whole line, so on a longer line the engine can
+    call the completer where they refuse it, such as for `--` that fills a
+    positional parameter (`-Other a --`) or for an element after a `--`
+    attached to another parameter (`-Other:-- -Name a`).
 
     The record carries the state before the call. Measuring a `Pending`
     target loads its script, as the first Tab press would, and reports the

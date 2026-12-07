@@ -53,52 +53,56 @@ anyway: a line with a binding error, such as -Name a -Name b; a cursor in
 another parameter's argument, such as -Other x for the -Name target; the empty
 word after a -- that is not the target parameter's argument; and, for a native
 target, a word after -- (probetool -- -x) and a word that names a static
-member, such as [int]::MaxValue, where the engine completes the member
-instead. Around a parse error at the cursor, such as a
-comma with nothing before it or a parenthesis left open, a line the engine
-does not complete can be measured, and one it completes can be refused. A
-parameter completer gets the fake bound parameters whose arguments evaluate
-without running code; the engine also evaluates variables and arithmetic,
-which are left out. A line the static binder cannot bind, such as one with two
-parameters given no argument or one positional argument given twice, gives an
-empty table, where the engine passes what it bound.
+member, such as [int]::MaxValue, where the engine completes the member instead.
+Around a parse error at the cursor, such as a comma with nothing before it or a
+parenthesis left open, a line the engine does not complete can be measured, and
+one it completes can be refused. The three dash rules look at the tokens around
+the cursor, not at how the engine binds the whole line, so on a longer line the
+engine can call the completer where they refuse it, such as for -- that fills a
+positional parameter (-Other a --) or for an element after a -- attached to
+another parameter (-Other:-- -Name a). A parameter completer gets the fake bound
+parameters whose arguments evaluate without running code; the engine also
+evaluates variables and arithmetic, which are left out. A line the static binder
+cannot bind, such as one with two parameters given no argument or one positional
+argument given twice, gives an empty table, where the engine passes what it
+bound.
 
-The completer runs with $ErrorActionPreference 'Continue' whatever the
-caller's preference, so a non-terminating error is counted on the record
-rather than stopping the call; under a global 'Stop' the engine would return no
-matches. A terminating error ends the call and its message is the record's
-Error. Neither reaches the caller's error stream or -ErrorVariable, but the
-errors the completer raises, and those raised while an item's text is taken,
-are added to $Error and left there; a completer that throws adds two entries,
-where TabExpansion2 adds one. -Verbose writes each non-terminating error as
-'<RuntimeKey>' wrote an error: <message>, and one Measured line per target.
-Host, warning, information, and verbose output from the completer reach their
-streams, as at the prompt. -ErrorAction applies to the command's own errors
-only.
+The completer runs with $ErrorActionPreference 'Continue' whatever the caller's
+preference, so a non-terminating error is counted on the record rather than
+stopping the call; under a global 'Stop' the engine would return no matches. A
+terminating error ends the call and its message is the record's Error. Neither
+reaches the caller's error stream or -ErrorVariable, but the errors the
+completer raises, and those raised while an item's text is taken, are added to
+$Error and left there; a completer ended by throw, or by an error a Stop
+preference made terminating, adds two entries, where TabExpansion2 adds one.
+-Verbose writes each non-terminating error as '<RuntimeKey>' wrote an error:
+<message>, and one Measured line per target. Host, warning, information, and
+verbose output from the completer reach their streams, as at the prompt.
+-ErrorAction applies to the command's own errors only.
 
-ResultCount is the number of items the completer wrote that PowerShell 7.7
-turns into matches, an item that is itself a collection counting once.
-DiscardedCount is the number of items PowerShell 7.7 discards: $null; when the
-completer writes a single item, an item whose base object is '', whatever its
-text; an item that is not a CompletionResult and whose text is empty, such as
-'' or an empty array; and an item whose text cannot be taken because its
-ToString() throws, on which every engine fails the completion, so it is never
-a match. Both counts are the same on every engine. A DiscardedCount above 0
-means the completer writes items PowerShell 7.7 ignores and PowerShell 7.4 to
-7.6 fail on: those engines fail on a $null or an empty item, so pressing Tab
-offers nothing from that completer. The one exception is a single item whose
-base object is '' but whose text is not empty, which PowerShell 7.4 to 7.6
-complete with its text; the counts follow 7.7. When every item is discarded,
-PowerShell 7.7 falls back as it does for a completer that writes nothing, for
-example to file names, unless the completer writes a single $null or a single
-item whose base object is '', which 7.7 takes as completed with no results. A
-completer that ends in a terminating error has both counts 0, and one that is
-not called has both $null. The matches are not on the record;
-Test-CompleterRegistration -TargetOnly shows them.
+ResultCount is the number of items the completer wrote that PowerShell 7.7 turns
+into matches, an item that is itself a collection counting once. DiscardedCount
+is the number of items PowerShell 7.7 discards: $null; when the completer writes
+a single item, an item whose base object is '', whatever its text; an item that
+is not a CompletionResult and whose text is empty, such as '' or an empty array;
+and an item whose text cannot be taken because its ToString() throws, on which
+every engine fails the completion, so it is never a match. Both counts are the
+same on every engine. A DiscardedCount above 0 means the completer writes items
+PowerShell 7.7 ignores and PowerShell 7.4 to 7.6 fail on, a $null or an empty
+item, or an item whose ToString() throws, which every engine fails on; an engine
+that fails on an item offers nothing from that completer when Tab is pressed.
+The one exception is a single item whose base object is '' but whose text is not
+empty, which PowerShell 7.4 to 7.6 complete with its text; the counts follow
+7.7. When every item is discarded, PowerShell 7.7 falls back as it does for a
+completer that writes nothing, for example to file names, unless the completer
+writes a single $null or a single item whose base object is '', which 7.7 takes
+as completed with no results. A completer that ends in a terminating error has
+both counts 0, and one that is not called has both $null. The matches are not on
+the record; Test-CompleterRegistration -TargetOnly shows them.
 ElapsedMilliseconds times the call alone with a high-resolution timer. Each
-target is called once, so the first call of a completer includes the
-compilation the first tab press pays. A completer that blocks, for example on
-Read-Host, blocks the command as it blocks the prompt.
+target is called once, so the first call of a completer includes the compilation
+the first tab press pays. A completer that blocks, for example on Read-Host,
+blocks the command as it blocks the prompt.
 
 The state is read just before each target is measured, as Get-Completer
 reports it, and is the record's State:

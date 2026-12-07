@@ -197,15 +197,15 @@ call then fails; a call through `& (Get-Command ... -CommandType Cmdlet)`, a
 the function and variable drives (`Set-Item Function:global:x`); a `$global:`
 assignment, `Set-Variable -Scope Global`, and `Set-Alias` or `New-Alias` with a
 numeric scope (`-Scope 1` from the text's top level is the global scope); any
-text the script runs through `Invoke-Expression`, which skips every check of
-the printed text, so a labeled `break` or `continue` there that names a loop of
-the caller leaves `Register-Completer` with no error and no output and
-registers nothing, and any program it starts, which is found by ordinary
-command lookup and runs without the output limit, the deadline, or closed
-standard input; files, the registry, the network, processes, and environment variables,
-apart from the restore described under `-FromGenerator`; and whatever the
-completer does at each tab press later. What the text and the capture do in
-constrained language mode was not verified.
+text the script runs through `Invoke-Expression`, which skips every check of the
+printed text, so a labeled `break` or `continue` there that names a loop of the
+caller leaves `Register-Completer` with no error and no output and registers
+nothing, and any program it starts, which is found by ordinary command lookup
+and runs without the output limit, the deadline, or closed standard input;
+files, the registry, the network, processes, and environment variables, apart
+from the restore described under `-FromGenerator`; and whatever the completer
+does at each tab press later. What the text and the capture do in constrained
+language mode was not verified.
 
 ## EXAMPLES
 
@@ -406,20 +406,20 @@ defines a function or filter named `TabExpansion` or `TabExpansion2`, defines a
 `Invoke-Expression`, or holds a `break` or `continue` whose label no loop or
 `switch` around it in the text defines, or whose label is not a literal name,
 which would end or skip a loop of the caller without an error. The text then
-runs once, as one script block dot-sourced in a new capture module, with the `Stop` error preference, so any error fails
-the call; the preference is read-only there, so a text that assigns
-`$ErrorActionPreference` at its top level fails too. An `exit`, or an
-unlabeled `break` or `continue` at its top level, ends the text there, and
-what it registered before is captured. In that module
-`Register-ArgumentCompleter` records each registration instead of writing it,
-and `Set-PSReadLineKeyHandler`, `Remove-PSReadLineKeyHandler`,
+runs once, as one script block dot-sourced in a new capture module, with the
+`Stop` error preference, so any error fails the call; the preference is
+read-only there, so a text that assigns `$ErrorActionPreference` at its top
+level fails too. An `exit`, or an unlabeled `break` or `continue` at its top
+level, ends the text there, and what it registered before is captured. In that
+module `Register-ArgumentCompleter` records each registration instead of writing
+it, and `Set-PSReadLineKeyHandler`, `Remove-PSReadLineKeyHandler`,
 `Set-PSReadLineOption`, `Import-Module`, and `Set-Alias` or `New-Alias` with
-`-Scope Global` do nothing, with one warning for each of them called. Afterwards the recorder, those commands, and the `Stop`
-preference are removed from the module, so the captured completers run under
-the session's preference and reach the real commands at each tab press. When
-the text fails, the process environment variables it set or removed are put
-back as they were; anything else it did stays. The script must register at
-least one completer.
+`-Scope Global` do nothing, with one warning for each of them called. Afterwards
+the recorder, those commands, and the `Stop` preference are removed from the
+module, so the captured completers run under the session's preference and reach
+the real commands at each tab press. When the text fails, the process
+environment variables it set or removed are put back as they were; anything else
+it did stays. The script must register at least one completer.
 
 Under `-WhatIf` the program does not run, so the targets it would register are
 unknown until it runs; a string or a program that would be refused is refused
