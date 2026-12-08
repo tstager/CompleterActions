@@ -195,6 +195,7 @@ BeforeAll {
         @{ CommandName = 'Invoke-TestAdvTool'; ParameterName = 'Name'; CompleterType = 'Parameter' }
         @{ CommandName = 'Invoke-TestAdvTool'; ParameterName = 'Other'; CompleterType = 'Parameter' }
         @{ CommandName = 'Invoke-TestNoSuchTool'; ParameterName = 'Name'; CompleterType = 'Parameter' }
+        @{ CommandName = ($IsWindows ? 'cmd' : 'sh'); ParameterName = 'Name'; CompleterType = 'Parameter' }
     )
 }
 
@@ -864,10 +865,12 @@ $records = @(Measure-Completer -CommandName 'catool' -Native @parameters -ErrorA
             @{ Line = 'Invoke-TestAdvTool -Ou --'; Target = 'Invoke-TestAdvTool:Other'; Outcome = 'refusing a prefix of two common parameters' }
             @{ Line = 'Invoke-TestNoSuchTool -Name --'; Target = 'Invoke-TestNoSuchTool:Name'; Outcome = 'refusing a command that does not resolve' }
             @{ Line = 'Invoke-TestAdvTool -O --'; Target = 'Invoke-TestAdvTool:Other'; Outcome = 'measuring a prefix that names one parameter of the command beside common ones' }
+            @{ Line = "$($IsWindows ? 'cmd' : 'sh') -Name --"; Target = "$($IsWindows ? 'cmd' : 'sh'):Name"; Outcome = 'refusing an application, which has no parameters' }
+            @{ Line = "$($IsWindows ? 'cmd' : 'sh') -Name:--"; Target = "$($IsWindows ? 'cmd' : 'sh'):Name"; Outcome = 'refusing an application, which has no parameters' }
         ) {
             param($Line, $Target, $Outcome)
 
-            foreach ($registeredTarget in 'Invoke-TestTool:Name', 'Invoke-TestAdvTool:Name', 'Invoke-TestAdvTool:Other', 'Invoke-TestNoSuchTool:Name')
+            foreach ($registeredTarget in 'Invoke-TestTool:Name', 'Invoke-TestAdvTool:Name', 'Invoke-TestAdvTool:Other', 'Invoke-TestNoSuchTool:Name', $Target)
             {
                 $commandName, $parameterName = $registeredTarget -split ':'
                 Register-ArgumentCompleter -CommandName $commandName -ParameterName $parameterName -ScriptBlock {

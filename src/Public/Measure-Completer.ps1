@@ -425,7 +425,8 @@ function Measure-Completer
                                 # would reach $Error and the caller's -ErrorVariable.
                                 $previousName = $previous.ParameterName
                                 $command = Get-Command -Name ([System.Management.Automation.WildcardPattern]::Escape($registration.CommandName)) -ErrorAction Ignore | Select-Object -First 1
-                                $parameters = if ($null -ne $command) { @($command.Parameters.Values) } else { @() }
+                                # An application has no parameter metadata, so it has no parameter to resolve.
+                                $parameters = if ($null -ne $command -and $null -ne $command.Parameters) { @($command.Parameters.Values) } else { @() }
                                 $resolved = @($parameters | Where-Object { @($_.Name; $_.Aliases).Where({ [string]::Equals($_, $previousName, [System.StringComparison]::OrdinalIgnoreCase) }).Count -gt 0 })
 
                                 if ($resolved.Count -eq 0)
