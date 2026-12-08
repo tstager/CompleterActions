@@ -1499,22 +1499,24 @@ error, such as `-Name a -Name b`; a cursor in another parameter's argument or
 parameter part, such as `-Other x` or `-Flag:` for the `-Name` target; the
 empty word after a `--` that is not the target parameter's argument; a quoted
 item of an array, such as `a,"b"`, for which the engine completes file names
-instead; and, for a native target, a word after `--` (`probetool -- -x`) and a
-word that names a static member, such as `[int]::MaxValue`, where the engine
-completes the member instead. Around a parse error at the cursor, such as a
-comma with nothing before it or a parenthesis left open, a line the engine does
-not complete can be measured, and one it completes can be refused. The three
-dash rules look at the tokens around the cursor, not at how the engine binds the
-whole line, so on a longer line the engine can call the completer where they
-refuse it: for `--` or a lone dash written as a string that it binds to a
-positional parameter, such as `-Other a --` or `-Flag --` for the `-Name`
-target and `-Name "-"` for the `-Other` target, and for an element after a `--`
-attached to another parameter (`-Other:-- -Name a`). A parameter completer gets
-the fake bound parameters whose arguments evaluate without running code; the
-engine also evaluates variables and arithmetic, which are left out. A line the
-static binder cannot bind, such as one with two parameters given no argument or
-one positional argument given twice, gives an empty table, where the engine
-passes what it bound.
+instead; and, for a native target, a word after `--` that is written as a
+parameter, a dash and a name (`probetool -- -x`), and a word that names a static
+member, such as `[int]::MaxValue`, where the engine completes the member
+instead. Around a parse error at the cursor, such as a comma with nothing before
+it or a parenthesis left open, a line the engine does not complete can be
+measured, and one it completes can be refused. The three dash rules look at the
+tokens around the cursor, not at how the engine binds the whole line, so on a
+longer line the engine can call the completer where they refuse it: for `--` or
+a lone dash written as a string that it binds to a positional parameter, such
+as `-Other a --` or `-Flag --` for the `-Name` target and `-Name "-"` for the
+`-Other` target; for an element after a `--` attached to another parameter
+(`-Other:-- -Name a`); and for an element two or more places after `--`
+(`-- a b`, `-- -Name a`). A parameter completer gets the fake bound parameters
+whose arguments evaluate without running code; the engine also evaluates
+variables and arithmetic, which are left out. A line the static binder cannot
+bind, such as one with two parameters given no argument or one positional
+argument given twice, gives an empty table, where the engine passes what it
+bound.
 
 The completer runs with `$ErrorActionPreference` `Continue` whatever the
 caller's preference, so a non-terminating error is counted on the record rather

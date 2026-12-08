@@ -1302,9 +1302,10 @@ MEASURING A COMPLETER WITH MEASURE-COMPLETER
     so on a longer line the engine can call the completer where they refuse
     it: for `--` or a lone dash written as a string that it binds to a
     positional parameter, such as `-Other a --` or `-Flag --` for the
-    `-Name` target and `-Name "-"` for the `-Other` target, and for an
-    element after a `--` attached to another parameter
-    (`-Other:-- -Name a`).
+    `-Name` target and `-Name "-"` for the `-Other` target; for an element
+    after a `--` attached to another parameter (`-Other:-- -Name a`); and
+    for an element two or more places after `--` (`-- a b`,
+    `-- -Name a`).
 
     The record carries the state before the call. Measuring a `Pending`
     target loads its script, as the first Tab press would, and reports the
