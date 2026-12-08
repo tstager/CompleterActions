@@ -411,7 +411,7 @@ function Measure-Completer
                         # token is. '--' names no parameter, so the engine binds it as the argument of a parameter given none
                         # just before it, and passes it to that parameter's completer.
                         $isParameterName = $element -is [System.Management.Automation.Language.CommandParameterAst] -or
-                            ($element -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $element.StringConstantType -eq 'BareWord' -and $element.Extent.Text -eq '-' -and $element.Parent -is [System.Management.Automation.Language.CommandAst])
+                            ($element -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $element.StringConstantType -eq 'BareWord' -and [string]::Equals($element.Extent.Text, '-', [System.StringComparison]::Ordinal) -and $element.Parent -is [System.Management.Automation.Language.CommandAst])
 
                         if ($isParameterName -and $element.Extent.Text -match $dashDashPattern)
                         {
@@ -454,7 +454,8 @@ function Measure-Completer
                         }
                         # The engine takes a string whose value is a dash, spaces around it aside, for a parameter name being typed,
                         # except a bare item of an array, which it passes as the word. A quoted item of an array it never passes.
-                        elseif ($element -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $element.Value.Trim() -eq '-' -and
+                        # It compares ordinally, so a dash beside a character a culture ignores, such as U+00AD, is a word.
+                        elseif ($element -is [System.Management.Automation.Language.StringConstantExpressionAst] -and [string]::Equals($element.Value.Trim(), '-', [System.StringComparison]::Ordinal) -and
                             -not ($element.Parent -is [System.Management.Automation.Language.ArrayLiteralAst] -and $element.StringConstantType -eq 'BareWord'))
                         {
                             $reason = "The cursor at position $($invocation.CursorPosition) is on '$($element.Extent.Text)', a lone dash, where PowerShell calls no argument completer."

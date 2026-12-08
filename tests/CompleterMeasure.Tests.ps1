@@ -490,6 +490,8 @@ Describe 'Measure-Completer' {
             @{ Line = 'Invoke-TestTool -Name "--"'; Cursor = 26; Target = 'Parameter' }
             @{ Line = 'Invoke-TestTool -Name ---'; Cursor = 25; Target = 'Parameter' }
             @{ Line = 'Invoke-TestTool -Name "-x"'; Cursor = 26; Target = 'Parameter' }
+            @{ Line = "Invoke-TestTool -Name `"-$([char] 0xAD)`""; Cursor = 26; Target = 'Parameter' }
+            @{ Line = "Invoke-TestTool -Name -$([char] 0x200B)"; Cursor = 24; Target = 'Parameter' }
             @{ Line = 'Invoke-TestTool -Name -- '; Cursor = 25; Target = 'Parameter' }
             @{ Line = 'Invoke-TestTool a'; Cursor = 17; Target = 'Parameter' }
         ) {
