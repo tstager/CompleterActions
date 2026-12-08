@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [3.2.0-preview1] - 2026-12-07
+
 Diagnostics and native generators, additive on the 3.x line. The module
 exports thirteen functions and no alias, and the core assembly keeps
 `AssemblyVersion` 3.0.0.0. Two changes alter what
@@ -1411,7 +1413,8 @@ Version 1.1.0 (commit
 [`05ebec3`](https://github.com/tstager/CompleterActions/commit/05ebec3)) is the
 baseline for this file; earlier history is not documented.
 
-[Unreleased]: https://github.com/tstager/CompleterActions/compare/v3.1.0...HEAD
+[Unreleased]: https://github.com/tstager/CompleterActions/compare/v3.2.0-preview1...HEAD
+[3.2.0-preview1]: https://github.com/tstager/CompleterActions/compare/v3.1.0...v3.2.0-preview1
 [3.1.0]: https://github.com/tstager/CompleterActions/compare/v3.0.1...v3.1.0
 [3.1.0-preview1]: https://github.com/tstager/CompleterActions/compare/v3.0.1...v3.1.0-preview1
 [3.0.1]: https://github.com/tstager/CompleterActions/compare/v3.0.0...v3.0.1
