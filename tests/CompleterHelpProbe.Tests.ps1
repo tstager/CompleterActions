@@ -1570,6 +1570,10 @@ namespace CompleterActionsTests
 
             $scriptPath = Join-Path -Path (New-TestDirectory) -ChildPath 'winget_completer.ps1'
 
+            # A packaged app's first start on a fresh CI runner can take longer than the
+            # probe's 5 seconds, so the real run gets the 30 seconds the other real probes here get.
+            InModuleScope -ModuleName 'CompleterActions' -ScriptBlock { $script:CompleterHelpProbeTimeoutSeconds = 30 }
+
             $verbose = @(New-CompleterScript -CommandName 'winget' -Path $scriptPath -Verbose -WarningVariable warnings -WarningAction SilentlyContinue 4>&1 | Where-Object { $_ -is [System.Management.Automation.VerboseRecord] } | ForEach-Object Message)
 
             @($warnings) | Should -BeNullOrEmpty

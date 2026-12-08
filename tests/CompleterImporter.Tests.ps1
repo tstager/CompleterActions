@@ -1283,3 +1283,548 @@ Describe 'Completer script importer literal target arrays' {
         Get-LiteralTargetArrayMarker -MarkerPath $fixture.MarkerPath | Should -Not -Be $markerBefore
     }
 }
+
+Describe 'Completer script importer trusted recorder' {
+    BeforeEach {
+        Remove-Module -Name 'CompleterActions' -Force -ErrorAction SilentlyContinue
+        Invoke-TestRuntimeCompleterCleanup -CommandName 'cobrafixture' -CompleterType 'Native'
+
+        Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath '..\CompleterActions.psd1') -Force | Out-Null
+    }
+
+    AfterEach {
+        Invoke-TestRuntimeCompleterCleanup -CommandName 'cobrafixture' -CompleterType 'Native'
+        Remove-Module -Name 'CompleterActions' -Force -ErrorAction SilentlyContinue
+    }
+
+    It 'imports the cobra shape, -CommandName without -Native, as one native record under -Trusted that completes as the dot-sourced script does' {
+        $fixturePath = Join-Path -Path $script:CompleterImporterFixtureRoot -ChildPath 'CobraShapeCompleter.ps1'
+        $inputScript = 'cobrafixture b'
+
+        . $fixturePath
+        $direct = TabExpansion2 -InputScript $inputScript -CursorColumn $inputScript.Length
+        $expected = @($direct.CompletionMatches.CompletionText)
+        $expected | Should -Be @('beta` gamma', 'beta-two') -Because 'the dot-sourced script is the baseline, and its helpers escape the space'
+        Invoke-TestRuntimeCompleterCleanup -CommandName 'cobrafixture' -CompleterType 'Native'
+        Remove-Item -LiteralPath 'Function:\__cobrafixture_candidates', 'Function:\__cobrafixture_escapeStringWithSpecialChars'
+
+        $imported = @(Import-CompleterScript -LiteralPath $fixturePath -Trusted)
+
+        $imported.Count | Should -Be 1
+        $imported[0].Key | Should -Be 'cobrafixture'
+        $imported[0].CompleterType | Should -Be 'Native'
+        $imported[0].Trusted | Should -BeTrue
+
+        $null = $imported | Register-Completer
+
+        Get-Command -Name '__cobrafixture_candidates' -ErrorAction SilentlyContinue | Should -BeNullOrEmpty -Because 'the helpers live in the capture module, not the caller scope'
+        $completion = TabExpansion2 -InputScript $inputScript -CursorColumn $inputScript.Length
+        @($completion.CompletionMatches.CompletionText) | Should -Be $expected
+    }
+
+    It 'refuses the cobra shape under the strict tier with the grammar''s missing-kind finding' {
+        $fixturePath = Join-Path -Path $script:CompleterImporterFixtureRoot -ChildPath 'CobraShapeCompleter.ps1'
+
+        $failure = { Import-CompleterScript -LiteralPath $fixturePath } | Should -Throw -PassThru
+
+        $failure.Exception.Message | Should -BeLike '*does not conform to the strict import grammar*'
+        $failure.Exception.Message | Should -BeLike '*(CommandAst): The script does not identify whether the completer is native or parameter-based.*'
+    }
+
+    It 'refuses a trusted script that registers <Name> with the text that names the form' -TestCases @(
+        @{
+            Name    = 'a completer for a parameter of every command'
+            Fixture = 'EveryCommandParameterCompleter.ps1'
+            Reason  = "The script registers a completer for the parameter 'EveryCommandFixtureName' of every command, which CompleterActions does not manage. Name the command with -CommandName."
+        },
+        @{
+            Name    = 'a native fallback completer'
+            Fixture = 'NativeFallbackCompleter.ps1'
+            Reason  = 'The script registers a native fallback completer, which CompleterActions does not manage.'
+        }
+    ) {
+        param(
+            [string] $Fixture,
+            [string] $Reason
+        )
+
+        $fixturePath = Join-Path -Path $script:CompleterImporterFixtureRoot -ChildPath $Fixture
+        $keysBefore = @(Get-Completer | ForEach-Object -MemberName Key)
+
+        $failure = { Import-CompleterScript -LiteralPath $fixturePath -Trusted } | Should -Throw -PassThru
+
+        $failure.Exception.Message | Should -BeExactly ("Failed to import completer script. Failed to execute completer script '{0}' in the import scope. {1}" -f $fixturePath, $Reason)
+        @(Get-Completer | ForEach-Object -MemberName Key) | Should -Be $keysBefore
+    }
+
+    It 'still fails a trusted script that throws after it registers, inside the import scope, under the session''s <Preference> preference' -TestCases @(
+        @{ Preference = 'Continue' },
+        @{ Preference = 'Stop' }
+    ) {
+        param(
+            [string] $Preference
+        )
+
+        $scriptPath = Join-Path -Path $TestDrive -ChildPath 'ThrowsAfterRegistering.ps1'
+        Set-Content -LiteralPath $scriptPath -Value "Register-ArgumentCompleter -Native -CommandName 'cobrafixture' -ScriptBlock { 'x' }`nthrow 'trusted-late-failure'" -Encoding utf8
+
+        # The capture module's script errors follow the session's preference, so both are run.
+        $savedPreference = (Get-Variable -Name 'ErrorActionPreference' -Scope Global).Value
+        Set-Variable -Name 'ErrorActionPreference' -Scope Global -Value $Preference
+        try
+        {
+            $message = try { $null = Import-CompleterScript -LiteralPath $scriptPath -Trusted 2>$null; 'no failure' } catch { $_.Exception.Message }
+        }
+        finally
+        {
+            Set-Variable -Name 'ErrorActionPreference' -Scope Global -Value $savedPreference
+        }
+
+        $message | Should -BeLike ("Failed to import completer script. Failed to execute completer script '{0}' in the import scope. *" -f $scriptPath)
+    }
+
+    It 'keeps 3.1.0''s behaviour for a trusted script that writes a non-terminating error and defines a global alias, with no warning' {
+        $scriptPath = Join-Path -Path $TestDrive -ChildPath 'ErrorAndGlobalAlias.ps1'
+        Set-Content -LiteralPath $scriptPath -Value "Write-Error -Message 'trusted-nonterminating'`nSet-Alias -Name 'zzcatrustedglobal' -Value 'Get-Date' -Scope Global`nRegister-ArgumentCompleter -Native -CommandName 'cobrafixture' -ScriptBlock { 'x' }" -Encoding utf8
+
+        # The capture module's script errors follow the session's preference, which CI sets to Stop.
+        $savedPreference = (Get-Variable -Name 'ErrorActionPreference' -Scope Global).Value
+        Set-Variable -Name 'ErrorActionPreference' -Scope Global -Value 'Continue'
+        try
+        {
+            $imported = @(Import-CompleterScript -LiteralPath $scriptPath -Trusted -WarningVariable importWarnings -WarningAction SilentlyContinue 2>$null)
+
+            $imported.Count | Should -Be 1
+            $imported[0].Key | Should -Be 'cobrafixture'
+            (Get-Alias -Name 'zzcatrustedglobal' -ErrorAction SilentlyContinue).Definition | Should -Be 'Get-Date' -Because 'the Set-Alias stand-in applies to generator text only'
+            $importWarnings | Should -BeNullOrEmpty
+        }
+        finally
+        {
+            Set-Variable -Name 'ErrorActionPreference' -Scope Global -Value $savedPreference
+            Remove-Item -LiteralPath 'Alias:\zzcatrustedglobal' -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+Describe 'Completer capture of generator text' {
+    BeforeAll {
+        function Invoke-TestGeneratorCapture
+        {
+            param(
+                [Parameter(Mandatory)]
+                [string] $Text,
+
+                [string] $Preference
+            )
+
+            InModuleScope -ModuleName 'CompleterActions' -Parameters @{ Text = $Text; Preference = $Preference } -ScriptBlock {
+                param(
+                    [string] $Text,
+                    [string] $Preference
+                )
+
+                # The capture's caller is a module function, which sees this scope's preference.
+                if ($Preference)
+                {
+                    $ErrorActionPreference = $Preference
+                }
+
+                $session = Import-CompleterScriptDefinition -Text $Text -Generator 'capturefixture completion powershell' -WarningVariable captureWarnings -WarningAction SilentlyContinue
+
+                [pscustomobject] @{
+                    Session  = $session
+                    Warnings = @($captureWarnings | ForEach-Object -MemberName Message)
+                }
+            }
+        }
+
+        function Get-TestGlobalCommandSnapshot
+        {
+            @(Get-ChildItem -LiteralPath 'Function:\', 'Alias:\' | ForEach-Object -MemberName PSPath | Sort-Object)
+        }
+
+        $script:CaptureEnvironmentNames = @(
+            'COMPLETERACTIONS_CAPTURE_ADDED',
+            'COMPLETERACTIONS_CAPTURE_CHANGED',
+            'COMPLETERACTIONS_CAPTURE_REMOVED',
+            'COMPLETERACTIONS_CAPTURE_PROBE'
+        )
+    }
+
+    BeforeEach {
+        Remove-Module -Name 'CompleterActions' -Force -ErrorAction SilentlyContinue
+        Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath '..\CompleterActions.psd1') -Force | Out-Null
+
+        $script:GlobalCommandsBefore = Get-TestGlobalCommandSnapshot
+    }
+
+    AfterEach {
+        $globalCommandsAfter = Get-TestGlobalCommandSnapshot
+
+        foreach ($environmentName in $script:CaptureEnvironmentNames)
+        {
+            [System.Environment]::SetEnvironmentVariable($environmentName, [NullString]::Value)
+        }
+
+        Remove-Module -Name 'CompleterActions' -Force -ErrorAction SilentlyContinue
+
+        $globalCommandsAfter | Should -Be $script:GlobalCommandsBefore -Because 'a capture adds no global function or alias'
+    }
+
+    It 'runs the text as one script block in a capture module, where using namespace covers the completer and its helpers stay' {
+        $text = @'
+using namespace System.Management.Automation
+
+function Get-CaptureFixtureValue
+{
+    'capture-alpha', 'capture-beta'
+}
+
+Register-ArgumentCompleter -Native -CommandName 'capturefixture' -ScriptBlock {
+    param($wordToComplete, $commandAst, $cursorPosition)
+
+    $null = $commandAst, $cursorPosition
+
+    foreach ($value in Get-CaptureFixtureValue)
+    {
+        if ($value -like "$wordToComplete*")
+        {
+            [CompletionResult]::new($value, $value, 'ParameterValue', $value)
+        }
+    }
+}
+'@
+
+        $result = Invoke-TestGeneratorCapture -Text $text
+        $session = $result.Session
+
+        $session.Module.Name | Should -BeLike 'CompleterActions.ScriptImport.*'
+        $session.Definitions.Count | Should -Be 1
+        $session.Definitions[0].Kind | Should -Be 'Native'
+        $session.Definitions[0].CommandName | Should -Be @('capturefixture')
+        $session.Definitions[0].IsNative | Should -BeTrue
+        [object]::ReferenceEquals($session.Definitions[0].ScriptBlock.Module, $session.Module) | Should -BeTrue
+
+        $completions = @(& $session.Definitions[0].ScriptBlock 'capture-a' $null 0)
+        $completions.Count | Should -Be 1
+        $completions[0] | Should -BeOfType ([System.Management.Automation.CompletionResult])
+        $completions[0].CompletionText | Should -Be 'capture-alpha'
+
+        Get-Command -Name 'Get-CaptureFixtureValue' -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+        $session.Neutralized | Should -BeNullOrEmpty
+        $result.Warnings | Should -BeNullOrEmpty
+    }
+
+    It 'records every form of Register-ArgumentCompleter, text that Invoke-Expression runs included, and writes no live completer' {
+        $text = @'
+Register-ArgumentCompleter -CommandName 'capturecobra' -ScriptBlock { 'cobra' }
+'Register-ArgumentCompleter -Native -CommandName ''captureiex'' -ScriptBlock { ''iex'' }' | Invoke-Expression
+Register-ArgumentCompleter -CommandName 'Invoke-CaptureTool' -ParameterName 'Name', 'Path' -ScriptBlock { 'parameter' }
+Register-ArgumentCompleter -ParameterName 'CaptureEvery' -ScriptBlock { 'every' }
+Register-ArgumentCompleter -NativeFallback -ScriptBlock { 'fallback' }
+Register-ArgumentCompleter -ScriptBlock { 'fallback-bare' }
+'@
+
+        $definitions = @((Invoke-TestGeneratorCapture -Text $text).Session.Definitions)
+
+        @($definitions.Kind) | Should -Be @('Native', 'Native', 'Parameter', 'EveryCommandParameter', 'NativeFallback', 'NativeFallback')
+        @($definitions.IsNative) | Should -Be @($true, $true, $false, $false, $false, $false)
+        $definitions[0].CommandName | Should -Be @('capturecobra')
+        $definitions[1].CommandName | Should -Be @('captureiex')
+        $definitions[2].CommandName | Should -Be @('Invoke-CaptureTool')
+        $definitions[2].ParameterName | Should -Be @('Name', 'Path')
+        $definitions[3].CommandName | Should -BeNullOrEmpty
+        $definitions[3].ParameterName | Should -Be @('CaptureEvery')
+        $definitions[4].CommandName | Should -BeNullOrEmpty
+        $definitions[4].ParameterName | Should -BeNullOrEmpty
+        $definitions[5].CommandName | Should -BeNullOrEmpty
+        $definitions[5].ParameterName | Should -BeNullOrEmpty
+        @($definitions | ForEach-Object { & $_.ScriptBlock }) | Should -Be @('cobra', 'iex', 'parameter', 'every', 'fallback', 'fallback-bare')
+
+        @(Get-Completer | Where-Object { $_.CommandName -in 'capturecobra', 'captureiex', 'Invoke-CaptureTool' -or $_.ParameterName -eq 'CaptureEvery' }) | Should -BeNullOrEmpty
+    }
+
+    It 'neutralises each of the six commands with one warning each and runs none of them' {
+        $probeModulePath = Join-Path -Path $TestDrive -ChildPath 'CompleterActionsCaptureProbe.psm1'
+        Set-Content -LiteralPath $probeModulePath -Value '$env:COMPLETERACTIONS_CAPTURE_PROBE = ''imported''' -Encoding utf8
+
+        # The PSReadLine commands get a parameter they do not have: run for real under the
+        # capture's Stop preference, any of them would fail the capture.
+        $text = @'
+Import-Module -Name '{ProbeModule}'
+Import-Module -Name '{ProbeModule}' -Global
+Set-PSReadLineKeyHandler -Chord 'Tab' -Function 'MenuComplete' -CompleterActionsProbe
+Set-PSReadLineKeyHandler -Chord 'Tab' -Function 'MenuComplete' -CompleterActionsProbe
+Remove-PSReadLineKeyHandler -Chord 'Tab' -CompleterActionsProbe
+Remove-PSReadLineKeyHandler -Chord 'Tab' -CompleterActionsProbe
+Set-PSReadLineOption -CompleterActionsProbe
+Set-PSReadLineOption -CompleterActionsProbe
+Set-Alias -Name 'zzcaglobalset' -Value 'Get-Date' -Scope 'Global'
+Set-Alias -Name 'zzcaglobalset' -Value 'Get-Date' -Scope 'Global'
+New-Alias -Name 'zzcaglobalnew' -Value 'Get-Date' -Scope 'global'
+New-Alias -Name 'zzcaglobalnew' -Value 'Get-Date' -Scope 'global'
+Register-ArgumentCompleter -Native -CommandName 'captureneutral' -ScriptBlock { 'neutral' }
+'@.Replace('{ProbeModule}', $probeModulePath)
+        $expectedCommands = @('Import-Module', 'Set-PSReadLineKeyHandler', 'Remove-PSReadLineKeyHandler', 'Set-PSReadLineOption', 'Set-Alias', 'New-Alias')
+
+        $result = Invoke-TestGeneratorCapture -Text $text
+
+        $result.Session.Neutralized | Should -Be $expectedCommands
+        $result.Warnings | Should -Be @(
+            $expectedCommands | ForEach-Object {
+                "The script the generator 'capturefixture completion powershell' printed called $_, which CompleterActions did not run: a generated script may not change PSReadLine, import modules, or define global aliases."
+            }
+        )
+        $result.Session.Definitions.Count | Should -Be 1
+
+        $env:COMPLETERACTIONS_CAPTURE_PROBE | Should -BeNullOrEmpty
+        Get-Module -Name 'CompleterActionsCaptureProbe' | Should -BeNullOrEmpty
+        Get-Alias -Name 'zzcaglobal*' -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+        & $result.Session.Module { Get-Alias -Name 'zzcaglobal*' -ErrorAction SilentlyContinue } | Should -BeNullOrEmpty
+    }
+
+    It 'runs <Command> with <Name> in the capture module, not the global scope' -TestCases @(
+        @{ Name = 'no scope'; Command = 'Set-Alias'; Scope = ''; SeenByCompleter = $true },
+        @{ Name = 'no scope'; Command = 'New-Alias'; Scope = ''; SeenByCompleter = $true },
+        @{ Name = '-Scope Local'; Command = 'Set-Alias'; Scope = ' -Scope Local'; SeenByCompleter = $true },
+        @{ Name = '-Scope Script'; Command = 'New-Alias'; Scope = ' -Scope Script'; SeenByCompleter = $true },
+        @{ Name = '-Scope 0'; Command = 'Set-Alias'; Scope = ' -Scope 0'; SeenByCompleter = $true },
+        @{ Name = '-Scope Private'; Command = 'Set-Alias'; Scope = ' -Scope Private'; SeenByCompleter = $false }
+    ) {
+        param(
+            [string] $Command,
+            [string] $Scope,
+            [bool] $SeenByCompleter
+        )
+
+        $text = @'
+function Get-CaptureAliasTarget
+{
+    'alias-target'
+}
+
+{Command} -Name 'zzcacapturealias' -Value 'Get-CaptureAliasTarget'{Scope}
+$script:CaptureAliasSeen = (Get-Alias -Name 'zzcacapturealias').Definition
+
+Register-ArgumentCompleter -Native -CommandName 'capturealias' -ScriptBlock {
+    zzcacapturealias
+}
+'@.Replace('{Command}', $Command).Replace('{Scope}', $Scope)
+
+        $result = Invoke-TestGeneratorCapture -Text $text
+
+        & $result.Session.Module { $script:CaptureAliasSeen } | Should -Be 'Get-CaptureAliasTarget' -Because 'the text sees the alias where it defined it'
+        Get-Alias -Name 'zzcacapturealias' -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+        $result.Session.Neutralized | Should -BeNullOrEmpty
+
+        if ($SeenByCompleter)
+        {
+            & $result.Session.Definitions[0].ScriptBlock | Should -Be 'alias-target'
+        }
+        else
+        {
+            { & $result.Session.Definitions[0].ScriptBlock } | Should -Throw -ExceptionType ([System.Management.Automation.CommandNotFoundException]) -Because 'a Private alias is not seen from the completer''s scope'
+        }
+    }
+
+    It 'binds -Name and -Value of <Command> from the pipeline by property name, as the cmdlet does' -TestCases @(
+        @{ Command = 'Set-Alias' },
+        @{ Command = 'New-Alias' }
+    ) {
+        param(
+            [string] $Command
+        )
+
+        $text = @'
+function Get-CaptureAliasTarget
+{
+    'alias-target'
+}
+
+[pscustomobject] @{ Name = 'zzcapipealias'; Value = 'Get-CaptureAliasTarget' } | {Command}
+
+Register-ArgumentCompleter -Native -CommandName 'capturealias' -ScriptBlock {
+    zzcapipealias
+}
+'@.Replace('{Command}', $Command)
+
+        $result = Invoke-TestGeneratorCapture -Text $text
+
+        & $result.Session.Definitions[0].ScriptBlock | Should -Be 'alias-target'
+        Get-Alias -Name 'zzcapipealias' -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+    }
+
+    It 'fails with the error of a text that <Name>, under the caller''s <Preference> preference' -TestCases @(
+        foreach ($preference in 'Continue', 'Stop')
+        {
+            @{
+                Preference = $preference
+                Name       = 'writes a non-terminating error'
+                Text       = "Write-Error -Message 'capture-nonterminating'`nRegister-ArgumentCompleter -Native -CommandName 'capturefail' -ScriptBlock { 'x' }"
+                Message    = 'The script the generator printed failed: capture-nonterminating'
+            }
+            @{
+                Preference = $preference
+                Name       = 'throws'
+                Text       = "Register-ArgumentCompleter -Native -CommandName 'capturefail' -ScriptBlock { 'x' }`nthrow 'capture-terminating'"
+                Message    = 'The script the generator printed failed: capture-terminating'
+            }
+            @{
+                Preference = $preference
+                Name       = 'calls Register-ArgumentCompleter with parameters of two forms'
+                Text       = "Register-ArgumentCompleter -Native -CommandName 'capturefail' -ParameterName 'Name' -ScriptBlock { 'x' }"
+                Message    = 'The script the generator printed failed: Parameter set cannot be resolved*'
+            }
+            @{
+                Preference = $preference
+                Name       = 'calls a .NET method that throws'
+                Text       = "[System.IO.File]::ReadAllText([System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), [guid]::NewGuid().ToString('N'), 'missing.txt'))`nRegister-ArgumentCompleter -Native -CommandName 'capturefail' -ScriptBlock { 'x' }"
+                Message    = 'The script the generator printed failed: Exception calling "ReadAllText" with "1" argument(s): *'
+            }
+            @{
+                Preference = $preference
+                Name       = 'turns the Stop preference off and then writes an error'
+                Text       = "`$ErrorActionPreference = 'SilentlyContinue'`nWrite-Error -Message 'capture-hidden'`nRegister-ArgumentCompleter -Native -CommandName 'capturefail' -ScriptBlock { 'x' }"
+                Message    = 'The script the generator printed failed: Cannot overwrite variable ErrorActionPreference because it is read-only or constant.'
+            }
+        }
+    ) {
+        param(
+            [string] $Preference,
+            [string] $Text,
+            [string] $Message
+        )
+
+        $failure = { Invoke-TestGeneratorCapture -Text $Text -Preference $Preference 2>$null } | Should -Throw -PassThru
+
+        $failure.Exception.Message | Should -BeLike $Message
+    }
+
+    It 'writes the warning of a neutralised command that a failing text called' {
+        $text = "Set-PSReadLineOption -CompleterActionsProbe`nRegister-ArgumentCompleter -Native -CommandName 'capturefail' -ScriptBlock { 'x' }`nthrow 'capture-after-warning'"
+
+        $result = InModuleScope -ModuleName 'CompleterActions' -Parameters @{ Text = $text } -ScriptBlock {
+            param(
+                [string] $Text
+            )
+
+            $message = try
+            {
+                $null = Import-CompleterScriptDefinition -Text $Text -Generator 'capturefixture completion powershell' -WarningVariable captureWarnings -WarningAction SilentlyContinue
+            }
+            catch
+            {
+                $_.Exception.Message
+            }
+
+            [pscustomobject] @{
+                Message  = $message
+                Warnings = @($captureWarnings | ForEach-Object -MemberName Message)
+            }
+        }
+
+        $result.Message | Should -BeExactly 'The script the generator printed failed: capture-after-warning'
+        $result.Warnings | Should -Be @("The script the generator 'capturefixture completion powershell' printed called Set-PSReadLineOption, which CompleterActions did not run: a generated script may not change PSReadLine, import modules, or define global aliases.")
+    }
+
+    It 'fails when the text registers no completer, and puts back the process environment variable it added' {
+        $text = "`$env:COMPLETERACTIONS_CAPTURE_ADDED = 'added'`nfunction Get-CaptureNothing { 'nothing' }"
+
+        $failure = { Invoke-TestGeneratorCapture -Text $text } | Should -Throw -PassThru
+
+        $failure.Exception.Message | Should -BeExactly 'The script the generator printed registered no completer.'
+        [System.Environment]::GetEnvironmentVariables().Contains('COMPLETERACTIONS_CAPTURE_ADDED') | Should -BeFalse
+    }
+
+    It 'removes the recorder, the neutralised commands, the Stop preference, and its own variables from the module, and keeps what the text defined' {
+        $text = @'
+function Get-CaptureKeptValue
+{
+    'kept'
+}
+
+$script:CaptureKeptState = 'state'
+Set-Alias -Name 'zzcakeptalias' -Value 'Get-CaptureKeptValue'
+
+Register-ArgumentCompleter -Native -CommandName 'capturekept' -ScriptBlock {
+    zzcakeptalias
+    $script:CaptureKeptState
+}
+'@
+
+        $result = Invoke-TestGeneratorCapture -Text $text
+        $module = $result.Session.Module
+
+        foreach ($name in 'Register-ArgumentCompleter', 'Set-PSReadLineKeyHandler', 'Remove-PSReadLineKeyHandler', 'Set-PSReadLineOption', 'Import-Module', 'Set-Alias', 'New-Alias')
+        {
+            & $module { param($Name) Test-Path -LiteralPath "Function:\$Name" } $name | Should -BeFalse -Because "the capture's $name function is removed"
+        }
+
+        (& $module { Get-Command -Name 'Register-ArgumentCompleter' }).CommandType | Should -Be 'Cmdlet'
+        & $module { Get-Variable -Name 'ErrorActionPreference' -Scope Script -ErrorAction SilentlyContinue } | Should -BeNullOrEmpty
+        & $module { $ErrorActionPreference } | Should -Be (Get-Variable -Name 'ErrorActionPreference' -Scope Global).Value
+        & $module { Get-Variable -Name '__CompleterActions*' -Scope Script } | Should -BeNullOrEmpty
+        @(& $module { $script:args }).Count | Should -Be 0 -Because 'the module''s $args no longer holds the text or the neutralised names'
+
+        & $module { Test-Path -LiteralPath 'Function:\Get-CaptureKeptValue' } | Should -BeTrue
+        @(& $result.Session.Definitions[0].ScriptBlock) | Should -Be @('kept', 'state')
+    }
+
+    It 'keeps a function the text defined under the name of a neutralised command' {
+        $text = @'
+function Import-Module
+{
+    'own-import-module'
+}
+
+function Set-Alias
+{
+    'own-set-alias'
+}
+
+Register-ArgumentCompleter -Native -CommandName 'captureshadow' -ScriptBlock {
+    Import-Module
+    Set-Alias
+}
+'@
+
+        $result = Invoke-TestGeneratorCapture -Text $text
+        $module = $result.Session.Module
+
+        @(& $result.Session.Definitions[0].ScriptBlock) | Should -Be @('own-import-module', 'own-set-alias')
+        $result.Session.Neutralized | Should -BeNullOrEmpty
+
+        foreach ($name in 'Register-ArgumentCompleter', 'Set-PSReadLineKeyHandler', 'Remove-PSReadLineKeyHandler', 'Set-PSReadLineOption', 'New-Alias')
+        {
+            & $module { param($Name) Test-Path -LiteralPath "Function:\$Name" } $name | Should -BeFalse -Because "the capture's $name function is removed"
+        }
+    }
+
+    It 'leaves the process environment variable a text that succeeds added' {
+        $text = "`$env:COMPLETERACTIONS_CAPTURE_ADDED = 'added'`nRegister-ArgumentCompleter -Native -CommandName 'captureenvironment' -ScriptBlock { 'x' }"
+
+        $null = Invoke-TestGeneratorCapture -Text $text
+
+        [System.Environment]::GetEnvironmentVariable('COMPLETERACTIONS_CAPTURE_ADDED') | Should -Be 'added'
+    }
+
+    It 'puts back the process environment variables the text added, changed, or removed when it fails' {
+        [System.Environment]::SetEnvironmentVariable('COMPLETERACTIONS_CAPTURE_CHANGED', 'before')
+        [System.Environment]::SetEnvironmentVariable('COMPLETERACTIONS_CAPTURE_REMOVED', 'kept')
+        $text = @'
+$env:COMPLETERACTIONS_CAPTURE_ADDED = 'added'
+$env:COMPLETERACTIONS_CAPTURE_CHANGED = 'after'
+Remove-Item -LiteralPath 'Env:\COMPLETERACTIONS_CAPTURE_REMOVED'
+Register-ArgumentCompleter -Native -CommandName 'captureenvironment' -ScriptBlock { 'x' }
+throw 'capture-environment'
+'@
+
+        $failure = { Invoke-TestGeneratorCapture -Text $text } | Should -Throw -PassThru
+
+        $failure.Exception.Message | Should -BeExactly 'The script the generator printed failed: capture-environment'
+        [System.Environment]::GetEnvironmentVariables().Contains('COMPLETERACTIONS_CAPTURE_ADDED') | Should -BeFalse
+        [System.Environment]::GetEnvironmentVariable('COMPLETERACTIONS_CAPTURE_CHANGED') | Should -Be 'before'
+        [System.Environment]::GetEnvironmentVariable('COMPLETERACTIONS_CAPTURE_REMOVED') | Should -Be 'kept'
+    }
+}

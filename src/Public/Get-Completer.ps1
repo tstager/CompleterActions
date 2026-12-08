@@ -79,8 +79,11 @@ registrations whose script failed to load, 'Stale' for managed records that no
 longer match the runtime, and 'Conflicted' for live runtime values that
 replaced a managed registration outside this module. ScriptPath names the
 completer script behind a lazy or imported registration and LoadError holds
-the failure message of a Failed record. Each record is a copy: changing one
-does not change the registration, and two queries return distinct objects.
+the failure message of a Failed record. Generator holds the -FromGenerator
+string of a registration made with Register-Completer -FromGenerator, on its
+Stale record too, and is empty on every other record. Each record is a copy:
+changing one does not change the registration, and two queries return
+distinct objects.
 
 .EXAMPLE
 PS> Get-Completer -CommandName 'git' -Native
@@ -205,7 +208,7 @@ function Get-Completer
                 }
                 else
                 {
-                    $registrationsByIdentity["Managed:$identity"] = New-CompleterRegistrationRecord -Target $registration -ScriptBlock $registration.ScriptBlock -Source 'Managed' -ImportModule $registration.ImportModule -State 'Stale' -ScriptPath $registration.ScriptPath -Trusted:$registration.Trusted
+                    $registrationsByIdentity["Managed:$identity"] = New-CompleterRegistrationRecord -Target $registration -ScriptBlock $registration.ScriptBlock -Source 'Managed' -ImportModule $registration.ImportModule -State 'Stale' -ScriptPath $registration.ScriptPath -Trusted:$registration.Trusted -Generator $registration.Generator
                 }
 
                 if ($registrationState.ManagedState -in 'Stale', 'Failed' -and $null -ne $registrationState.RuntimeRegistration)

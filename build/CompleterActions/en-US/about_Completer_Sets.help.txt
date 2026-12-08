@@ -400,6 +400,17 @@ THE PSREADLINE NEUTRALITY PROMISE
     and after `Import-CompleterSet`, and after a failed load, tab on that
     command behaves exactly as it would with no completer registered.
 
+    `Measure-Completer` calls a completer directly, not through
+    `TabExpansion2`, and touches no key handler or option; a `Pending`
+    target it measures loads through the same lazy loader the first tab
+    press runs. `Register-Completer -FromGenerator` does not run
+    `Set-PSReadLineKeyHandler`, `Remove-PSReadLineKeyHandler`, or
+    `Set-PSReadLineOption` when a generated script calls them by their plain
+    names, but the promise covers the module's own code, not the script a
+    tool prints: that script is trusted code, and the limits that
+    `about_Import_Completers` lists under REGISTERING A TOOL'S OWN
+    COMPLETION SCRIPT apply to it.
+
 CHECKING FOR DRIFT WITH TEST-COMPLETERSET
 
     A set is written once, and the scripts keep changing. `Test-CompleterSet`
@@ -864,6 +875,13 @@ WORKFLOW
     the command exports when it has no pipe before it and no `-InputObject`:
 
         Export-CompleterSet -Path ~\Completers\completers.psd1
+
+    A set lists script files, so a registration without one is not exported.
+    A registration made from a script block is left out silently, and one
+    made with `Register-Completer -FromGenerator` is left out with a warning
+    that names its generator; given one through the pipe or `-InputObject`,
+    the command fails. To put a tool's printed completion script in a set,
+    save the output to a script file and register that file.
 
     Then replace the import pipeline in the profile with one line:
 

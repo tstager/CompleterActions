@@ -61,8 +61,9 @@ BeforeAll {
         )
 
         $manifestPath = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($PSScriptRoot, '..', 'build', 'CompleterActions', 'CompleterActions.psd1'))
+        $pwshPath = Join-Path -Path $PSHOME -ChildPath ($IsWindows ? 'pwsh.exe' : 'pwsh')
 
-        $output = & pwsh -NoProfile -NonInteractive -Command {
+        $output = & $pwshPath -NoProfile -NonInteractive -Command {
             param($ManifestPath, $ScriptText)
 
             $ErrorActionPreference = 'Stop'
@@ -375,7 +376,92 @@ Describe 'Completer registration public API' {
         )
     }
 
-    It 'resolves Get-Help with examples for all twelve commands from the build' {
+    It 'resolves help for each parameter 3.2.0 adds' {
+        $parameters = @(
+            Invoke-TestBuildHelp -Script {
+                foreach ($pair in @(
+                        @('Register-Completer', 'FromGenerator'),
+                        @('Measure-Completer', 'CommandName'),
+                        @('Measure-Completer', 'Native'),
+                        @('Measure-Completer', 'ParameterName'),
+                        @('Measure-Completer', 'InputObject'),
+                        @('Measure-Completer', 'InputText'),
+                        @('Measure-Completer', 'CursorPosition')
+                    ))
+                {
+                    $parameter = Get-Help -Name $pair[0] -Parameter $pair[1] -ErrorAction Stop
+                    $description = (@($parameter.description | ForEach-Object Text) -join ' ').Trim()
+
+                    '{0} -{1}: {2}' -f $pair[0], [string] $parameter.name, ($description.Length -gt 0)
+                }
+            }
+        )
+
+        $parameters | Should -Be @(
+            'Register-Completer -FromGenerator: True'
+            'Measure-Completer -CommandName: True'
+            'Measure-Completer -Native: True'
+            'Measure-Completer -ParameterName: True'
+            'Measure-Completer -InputObject: True'
+            'Measure-Completer -InputText: True'
+            'Measure-Completer -CursorPosition: True'
+        )
+    }
+
+    It 'gives Measure-Completer the section 2 synopsis and three examples' {
+        $help = Invoke-TestBuildHelp -Script {
+            [pscustomobject] @{
+                Synopsis = [string] (Get-Help -Name 'Measure-Completer' -ErrorAction Stop).Synopsis
+                Examples = @((Get-Help -Name 'Measure-Completer' -Examples -ErrorAction Stop).examples.example).Count
+            }
+        }
+
+        $help.Synopsis | Should -BeExactly 'Calls the registered completer of each target once, the way the engine does, and reports how long it took, what it returned, and any error it raised.'
+        $help.Examples | Should -Be 3
+    }
+
+    It 'resolves Get-Help Register-Completer -Parameter FromGenerator and shows the Generator set in the syntax' {
+        $help = Invoke-TestBuildHelp -Script {
+            $parameter = Get-Help -Name 'Register-Completer' -Parameter 'FromGenerator' -ErrorAction Stop
+            $syntaxItems = @((Get-Help -Name 'Register-Completer' -ErrorAction Stop).syntax.syntaxItem)
+
+            [pscustomobject] @{
+                Name           = [string] $parameter.name
+                Required       = [string] $parameter.required
+                Description    = (@($parameter.description | ForEach-Object Text) -join ' ').Trim()
+                GeneratorItems = @($syntaxItems | Where-Object { $_.parameter.name -contains 'FromGenerator' } | ForEach-Object { @($_.parameter.name | Sort-Object) -join ', ' })
+            }
+        }
+
+        $help.Name | Should -BeExactly 'FromGenerator'
+        $help.Required | Should -Be 'true'
+        $help.Description | Should -Not -BeNullOrEmpty
+        $help.GeneratorItems | Should -Be @('CommandName, Confirm, Force, FromGenerator, PassThru, WhatIf')
+    }
+
+    It 'places the 3.2.0 sections of about_Import_Completers after the sections they follow' {
+        $topicPath = [System.IO.Path]::Combine($PSScriptRoot, '..', 'build', 'CompleterActions', 'en-US', 'about_Import_Completers.help.txt')
+        $headings = @(Get-Content -LiteralPath $topicPath | Where-Object { $_ -match '^\S' })
+        $topicText = @(
+            Invoke-TestBuildHelp -Script {
+                Get-Help -Name 'about_Import_Completers' -ErrorAction Stop | Out-String -Width 4096
+            }
+        ) -join "`n"
+
+        foreach ($pair in @(
+                @('CHOOSING A TIER', "REGISTERING A TOOL'S OWN COMPLETION SCRIPT"),
+                @('VERIFYING REGISTRATIONS WITH TEST-COMPLETERREGISTRATION', 'MEASURING A COMPLETER WITH MEASURE-COMPLETER')
+            ))
+        {
+            $index = [System.Array]::IndexOf($headings, $pair[0])
+
+            $index | Should -BeGreaterOrEqual 0
+            $headings[$index + 1] | Should -BeExactly $pair[1]
+            $topicText | Should -Match ('(?m)^{0}\s*$' -f [regex]::Escape($pair[1]))
+        }
+    }
+
+    It 'resolves Get-Help with examples for all thirteen commands from the build' {
         $commands = @(
             Invoke-TestBuildHelp -Script {
                 foreach ($command in Get-Command -Module 'CompleterActions' -CommandType Function | Sort-Object -Property Name)
@@ -385,7 +471,8 @@ Describe 'Completer registration public API' {
             }
         )
 
-        $commands.Count | Should -Be 12
+        $commands.Count | Should -Be 13
+        $commands | Should -Contain 'Measure-Completer: True'
         $commands | Should -Contain 'Update-CompleterSet: True'
         @($commands | Where-Object { $_ -notlike '*: True' }) | Should -BeNullOrEmpty
     }
@@ -395,6 +482,9 @@ Describe 'Completer registration public API' {
         @{ Topic = 'about_Completer_Sets'; Text = 'Import-CompleterSet -Name PS_Completers -MinimumVersion 1.3.0' }
         @{ Topic = 'about_Import_Completers'; Text = 'Names that begin with __CompleterActions are reserved for the module' }
         @{ Topic = 'about_Import_Completers'; Text = "Command names that differ only by case, such as Tool and tool, share the stem Tool, and that is harmless: PowerShell's completer table and its function table both ignore case, so two such commands cannot have separate completers in one session whatever their stems." }
+        @{ Topic = 'about_Import_Completers'; Text = 'The checks are guard rails against accidents, not a sandbox.' }
+        @{ Topic = 'about_Completer_Sets'; Text = 'the promise covers the module''s own code, not the script a tool prints' }
+        @{ Topic = 'about_Completer_Sets'; Text = 'one made with Register-Completer -FromGenerator is left out with a warning that names its generator' }
     ) {
         param($Topic, $Text)
 
@@ -922,6 +1012,7 @@ Describe 'Completer registration public API' {
 
     It 'binds every piped object to the InputObject set of <Command>' -TestCases @(
         @{ Command = 'Get-Completer' }
+        @{ Command = 'Measure-Completer' }
     ) {
         param($Command)
 
@@ -937,7 +1028,8 @@ Describe 'Completer registration public API' {
         @{ Command = 'Get-Completer'; Run = { [pscustomobject] @{ RegistrationKey = 'test-pipelinemanagedtool:name' } | Get-Completer } },
         @{ Command = 'Register-Completer'; Run = { [pscustomobject] @{ Key = 'Test-PipelineManagedTool:Name'; ScriptBlock = { 'kappa' } } | Register-Completer } },
         @{ Command = 'Unregister-Completer'; Run = { [pscustomobject] @{ RuntimeKey = 'Test-PipelineManagedTool:Name' } | Unregister-Completer -Confirm:$false } },
-        @{ Command = 'Test-CompleterRegistration'; Run = { [pscustomobject] @{ Key = 'test-pipelinemanagedtool:name' } | Test-CompleterRegistration -InputText 'Test-PipelineManagedTool -Name k' } }
+        @{ Command = 'Test-CompleterRegistration'; Run = { [pscustomobject] @{ Key = 'test-pipelinemanagedtool:name' } | Test-CompleterRegistration -InputText 'Test-PipelineManagedTool -Name k' } },
+        @{ Command = 'Measure-Completer'; Run = { [pscustomobject] @{ Key = 'test-pipelinemanagedtool:name' } | Measure-Completer -ErrorAction Stop } }
     ) {
         param($Run)
 
@@ -1809,12 +1901,13 @@ Describe 'Removed surface' {
         Remove-Module -Name 'CompleterActions' -Force -ErrorAction SilentlyContinue
     }
 
-    It 'exports exactly the twelve functions and no alias' {
+    It 'exports exactly the thirteen functions and no alias' {
         $expected = @(
             'Export-CompleterSet',
             'Get-Completer',
             'Import-CompleterScript',
             'Import-CompleterSet',
+            'Measure-Completer',
             'New-CompleterScript',
             'Register-Completer',
             'Reset-Completer',
@@ -1830,7 +1923,7 @@ Describe 'Removed surface' {
         @($manifestData.FunctionsToExport) | Should -Be $expected
         $manifestData.ContainsKey('AliasesToExport') | Should -BeTrue
         @($manifestData.AliasesToExport).Count | Should -Be 0
-        $commands.Count | Should -Be 12
+        $commands.Count | Should -Be 13
         @($commands | Where-Object CommandType -ne 'Function') | Should -BeNullOrEmpty
         @($commands.Name | Sort-Object) | Should -Be @($manifestData.FunctionsToExport)
     }

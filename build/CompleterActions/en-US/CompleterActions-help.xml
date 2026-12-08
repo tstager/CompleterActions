@@ -30,7 +30,10 @@ own or as the first command of a pipeline, exports every managed registration
 that records a `ScriptPath`. The command cannot see a pipe in front of a
 function or script block that calls it, so a wrapper must pass its input on,
 for example as `$input | Export-CompleterSet`; otherwise the inner call has no
-pipe before it and exports every managed registration.
+pipe before it and exports every managed registration. A registration made
+with `Register-Completer -FromGenerator` has no script file, so that call
+leaves it out with one warning each, which names the generator; a
+registration made from a script block is left out without one.
 
 Script paths are written relative to the set file when both share a root, with
 forward slashes so the file is portable, so a repository can carry its set file
@@ -129,6 +132,9 @@ syntax errors and a file can hold about one per byte.</maml:para>
           <maml:para>Registration records to export. Each record must describe a target and expose
 the script it came from through a `ScriptPath` or `SourcePath` property.
 Records without a script path cannot be expressed in a set and are rejected.
+A record registered with `Register-Completer -FromGenerator` is rejected with
+an error that names its generator: save the generator's output to a file and
+register that file to put the completer in a set.
 A script path that is not fully qualified is resolved against the current
 PowerShell location, as `Push-Location` sets it, and a path that resolves
 outside the file system is rejected.
@@ -662,8 +668,11 @@ registrations whose script failed to load, 'Stale' for managed records that no
 longer match the runtime, and 'Conflicted' for live runtime values that
 replaced a managed registration outside this module. ScriptPath names the
 completer script behind a lazy or imported registration and LoadError holds
-the failure message of a Failed record. Each record is a copy: changing one
-does not change the registration, and two queries return distinct objects.</maml:para>
+the failure message of a Failed record. Generator holds the -FromGenerator
+string of a registration made with Register-Completer -FromGenerator, on its
+Stale record too, and is empty on every other record. Each record is a copy:
+changing one does not change the registration, and two queries return
+distinct objects.</maml:para>
         </maml:description>
       </command:returnValue>
     </command:returnValues>
@@ -864,6 +873,13 @@ remain importable through the strict tier without redesign. Run
 capture module. Everything at script scope runs at import time, exactly as it
 would when the script is dot-sourced from a profile. The emitted records carry
 `Trusted` set to `$true`.</maml:para>
+          <maml:para>A `Register-ArgumentCompleter -CommandName &lt;name&gt; -ScriptBlock &lt;block&gt;` call
+without `-Native` is imported as one native registration per name, as
+PowerShell stores it, so a script in the shape `gh`, `kubectl`, and `docker`
+print imports. A script that registers a completer for a parameter of every
+command, with `-ParameterName` and no `-CommandName`, or a native fallback
+completer, with `-NativeFallback`, fails with an error that names the form,
+because CompleterActions does not manage either.</maml:para>
         </maml:description>
         <dev:type>
           <maml:name>System.Management.Automation.SwitchParameter</maml:name>
@@ -1413,6 +1429,443 @@ installed versions, when only an older copy is installed.</maml:para>
       </maml:navigationLink>
       <maml:navigationLink>
         <maml:linkText>Get-Completer</maml:linkText>
+        <maml:uri />
+      </maml:navigationLink>
+    </command:relatedLinks>
+  </command:command>
+  <command:command>
+    <command:details>
+      <command:name>Measure-Completer</command:name>
+      <maml:description>
+        <maml:para>Calls the registered completer of each target once, the way the engine does, and reports how long it took, what it returned, and any error it raised.</maml:para>
+      </maml:description>
+      <command:verb>Measure</command:verb>
+      <command:noun>Completer</command:noun>
+    </command:details>
+    <maml:description>
+      <maml:para>Calls the completer script block in each target's live runtime entry directly,
+not through `TabExpansion2`, with the arguments the completion engine would
+pass for the command line, and writes one
+`CompleterActions.CompleterMeasurement` record per target as soon as the
+target is measured. `TabExpansion2` swallows a completer's exception, cannot
+attribute a match to one target or time one, and cannot separate a lazy load
+from the call.
+
+With `-CommandName` alone, each name selects every registration
+`Get-Completer` returns for that command, ignoring case, in `Get-Completer`'s
+order. With `-Native`, `-ParameterName`, or piped objects, the targets are the
+ones `Reset-Completer` takes; every piped object binds `-InputObject`. Targets
+are measured in the order they resolve, and a target already measured in the
+call is skipped, so a `Stale` or `Failed` record and its `Conflicted` twin give
+one measurement.
+
+The line is `-InputText`, or for each target `'&lt;CommandName&gt; '` or
+`'&lt;CommandName&gt; -&lt;ParameterName&gt; '`, with the cursor at the end. It is parsed
+as PowerShell and turned into the word, command, and cursor the engine passes.
+The command is the innermost one around the cursor, alone: in
+`echo 1; git sta` it is `git sta`. The word is what the engine passes for the
+element under the cursor: a bare word's value with its escapes and quotes
+removed, a quoted string's value between plain quotes of its kind, which also
+closes a quote left open, a number or parameter token as typed, and the
+argument of `-x:val` when the cursor is in it; between elements it is empty.
+A line where the engine calls no completer fails the call before any target is
+measured: no command at the cursor, the cursor on the command name, on a
+variable, a splat, a parenthesised expression, a script block, or a
+redirection target, and the cursor on a string that holds a variable, which
+the engine evaluates first, so give the evaluated text instead. A line runs a
+native target when its command is a word or quoted string whose value, file
+name, or file name without extension equals the target's `CommandName`,
+ignoring case, so `git.exe` and a full path to it run the `git` target; an
+alias of a native command does not. It runs a parameter target when its
+command equals the `CommandName`, ignoring case, or is an alias that resolves
+to it from the global scope, and the completer gets the target's
+`CommandName` and `ParameterName`, as the engine passes them for an alias,
+other casing, or an abbreviated parameter. A line that does not run a target
+fails that target only. For a parameter target, three more lines fail that
+target only, where the engine as a rule calls no completer for it: a cursor on
+a parameter name, such as `-Na`, `--`, or a lone `-` that is an element of the
+command, where the engine completes parameter names; a cursor on a lone dash
+written as a string, spaces around it aside: quoted (`"-"` or `" -"`), escaped
+(`` `- ``), or attached (`-Name:-`), but not a bare or escaped dash that is an
+item of an array (`a,-` or ``a,`-``), which the engine passes as the word; and
+a cursor on an element after `--`, which ends the parameters, as in `-- a` or
+`-Name -- b`. The exception is `--` written as the argument of the target's own
+parameter, directly after it (`-Name --`) or attached to it (`-Name:--`): the
+engine passes `--` to the completer, and so does `Measure-Completer`. After
+another parameter (`-Other --`) it fails. With no element under the cursor, the
+line is measured with the empty word, after `--` too (`-Name -- `). Lines the
+engine does not complete that are measured anyway: a line with a binding
+error, such as `-Name a -Name b`; a cursor in another parameter's argument or
+parameter part, such as `-Other x` or `-Flag:` for the `-Name` target; the
+empty word after a `--` that is not the target parameter's argument; a quoted
+item of an array, such as `a,"b"`, for which the engine completes file names
+instead; and, for a native target, a word after `--` that is written as a
+parameter, a dash and a name (`probetool -- -x`), and a word that names a static
+member, such as `[int]::MaxValue`, where the engine completes the member
+instead. Around a parse error at the cursor, such as a comma with nothing before
+it or a parenthesis left open, a line the engine does not complete can be
+measured, and one it completes can be refused. The three dash rules look at the
+tokens around the cursor, not at how the engine binds the whole line, so on a
+longer line the engine can call the completer where they refuse it: for `--` or
+a lone dash written as a string that it binds to a positional parameter, such
+as `-Other a --` or `-Flag --` for the `-Name` target and `-Name "-"` for the
+`-Other` target; for an element after a `--` attached to another parameter
+(`-Other:-- -Name a`); and for an element two or more places after `--`
+(`-- a b`, `-- -Name a`). A parameter completer gets the fake bound parameters
+whose arguments evaluate without running code; the engine also evaluates
+variables and arithmetic, which are left out. A line the static binder cannot
+bind, such as one with two parameters given no argument or one positional
+argument given twice, gives an empty table, where the engine passes what it
+bound.
+
+The completer runs with `$ErrorActionPreference` `Continue` whatever the
+caller's preference, so a non-terminating error is counted on the record rather
+than stopping the call; under a global `Stop` the engine would return no
+matches. A terminating error ends the call and its message is the record's
+`Error`. Neither reaches the caller's error stream or `-ErrorVariable`, but the
+errors the completer raises, and those raised while an item's text is taken, are
+added to `$Error` and left there; a completer ended by `throw`, or by an error a
+`Stop` preference made terminating, adds two entries, where `TabExpansion2` adds
+one. `-Verbose` writes each non-terminating error as
+`'&lt;RuntimeKey&gt;' wrote an error: &lt;message&gt;`, and one `Measured` line per target.
+Host, warning, information, and verbose output from the completer reach their
+streams, as at the prompt. `-ErrorAction` applies to the command's own errors
+only.
+
+`ResultCount` is the number of items the completer wrote that PowerShell 7.7
+turns into matches, an item that is itself a collection counting once.
+`DiscardedCount` is the number of items PowerShell 7.7 discards: `$null`; when
+the completer writes a single item, an item whose base object is `''`, whatever
+its text; an item that is not a `CompletionResult` and whose text is empty, such
+as `''` or an empty array; and an item whose text cannot be taken because its
+`ToString()` throws, on which every engine fails the completion, so it is never
+a match. Both counts are the same on every engine. A `DiscardedCount` above 0
+means the completer writes items PowerShell 7.7 ignores and PowerShell 7.4 to
+7.6 fail on, a `$null` or an empty item, or an item whose `ToString()` throws,
+which every engine fails on; an engine that fails on an item offers nothing from
+that completer when Tab is pressed. The one exception is a single item whose
+base object is `''` but whose text is not empty, which PowerShell 7.4 to 7.6
+complete with its text; the counts follow 7.7. When every item is discarded,
+PowerShell 7.7 falls back as it does for a completer that writes nothing, for
+example to file names, unless the completer writes a single `$null` or a single
+item whose base object is `''`, which 7.7 takes as completed with no results. A
+completer that ends in a terminating error has both counts 0, and one that is
+not called has both `$null`. The matches are not on the record;
+`Test-CompleterRegistration -TargetOnly` shows them. `ElapsedMilliseconds` times
+the call alone with a high-resolution timer. Each target is called once, so the
+first call of a completer includes the compilation the first tab press pays. A
+completer that blocks, for example on `Read-Host`, blocks the command as it
+blocks the prompt.
+
+The state is read just before each target is measured, as `Get-Completer`
+reports it, and is the record's `State`:
+
+- `Active` and `Discovered`: the completer is called.
+- `Conflicted`: a `Stale` or `Failed` record whose runtime entry was replaced
+  outside the module. The live entry is called, as the prompt runs it.
+- `Stale` with nothing in the runtime: nothing is called, and `Error` says
+  there is no completer to call.
+- `Failed` with nothing in the runtime: nothing is loaded or called, and
+  `Error` is the record's `LoadError`, which stays unchanged.
+- `Pending`: the script is loaded, as the first tab press would load it, and
+  `LoadMilliseconds` times the load alone. The target and every `Pending`
+  sibling of the same script become `Active`, and the target is then called.
+  When the load fails, the target becomes `Failed`, nothing is called, and
+  `Error` is the new `LoadError`. When a trusted script registered or removed
+  its own target while it loaded, nothing is called and `Error` says the load
+  did not activate the target. A sibling measured later in the same call is
+  `Active` by then.
+
+PowerShell's native fallback completer, which `Get-Completer` lists as a
+`Discovered` native record on 7.6 and later, is not measured. A target that
+cannot be measured, one with no registration included, is written as a
+non-terminating `CompleterMeasureFailed` error,
+`Failed to measure the completer '&lt;RuntimeKey&gt;'. &lt;reason&gt;`, and the command
+goes on with the next target. Measuring is not a change, so the command has no
+`-WhatIf`, but measuring a `Pending` target loads it. The command writes
+neither the runtime completer dictionaries nor the managed table itself, and
+it never touches PSReadLine.</maml:para>
+    </maml:description>
+    <command:syntax>
+      <command:syntaxItem>
+        <maml:name>Measure-Completer</maml:name>
+        <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="false" position="0" aliases="none">
+          <maml:name>CommandName</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">string[]</command:parameterValue>
+          <dev:type>
+            <maml:name>System.String[]</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>InputText</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">string</command:parameterValue>
+          <dev:type>
+            <maml:name>System.String</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>CursorPosition</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">int</command:parameterValue>
+          <dev:type>
+            <maml:name>System.Int32</maml:name>
+          </dev:type>
+        </command:parameter>
+      </command:syntaxItem>
+      <command:syntaxItem>
+        <maml:name>Measure-Completer</maml:name>
+        <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>CommandName</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">string[]</command:parameterValue>
+          <dev:type>
+            <maml:name>System.String[]</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>Native</maml:name>
+          <maml:description />
+          <dev:type>
+            <maml:name>System.Management.Automation.SwitchParameter</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>InputText</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">string</command:parameterValue>
+          <dev:type>
+            <maml:name>System.String</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>CursorPosition</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">int</command:parameterValue>
+          <dev:type>
+            <maml:name>System.Int32</maml:name>
+          </dev:type>
+        </command:parameter>
+      </command:syntaxItem>
+      <command:syntaxItem>
+        <maml:name>Measure-Completer</maml:name>
+        <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>CommandName</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">string[]</command:parameterValue>
+          <dev:type>
+            <maml:name>System.String[]</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>ParameterName</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">string[]</command:parameterValue>
+          <dev:type>
+            <maml:name>System.String[]</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>InputText</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">string</command:parameterValue>
+          <dev:type>
+            <maml:name>System.String</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>CursorPosition</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">int</command:parameterValue>
+          <dev:type>
+            <maml:name>System.Int32</maml:name>
+          </dev:type>
+        </command:parameter>
+      </command:syntaxItem>
+      <command:syntaxItem>
+        <maml:name>Measure-Completer</maml:name>
+        <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="true (ByValue)" position="named" aliases="none">
+          <maml:name>InputObject</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">Object[]</command:parameterValue>
+          <dev:type>
+            <maml:name>System.Object[]</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>InputText</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">string</command:parameterValue>
+          <dev:type>
+            <maml:name>System.String</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>CursorPosition</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">int</command:parameterValue>
+          <dev:type>
+            <maml:name>System.Int32</maml:name>
+          </dev:type>
+        </command:parameter>
+      </command:syntaxItem>
+    </command:syntax>
+    <command:parameters>
+      <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="false" position="0" aliases="none">
+        <maml:name>CommandName</maml:name>
+        <maml:description>
+          <maml:para>Specifies one or more command names. Alone, each name selects every
+registration `Get-Completer` returns for the command, ignoring case; with
+`-Native` or `-ParameterName` it names those targets.</maml:para>
+        </maml:description>
+        <command:parameterValue required="true" variableLength="true">System.String[]</command:parameterValue>
+        <dev:type>
+          <maml:name>System.String[]</maml:name>
+        </dev:type>
+      </command:parameter>
+      <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="Named" aliases="none">
+        <maml:name>CursorPosition</maml:name>
+        <maml:description>
+          <maml:para>The zero-based cursor position within `InputText`. The default is the end of
+the line. It needs `-InputText`, because the default line differs for each
+target.</maml:para>
+        </maml:description>
+        <command:parameterValue required="true" variableLength="true">System.Int32</command:parameterValue>
+        <dev:type>
+          <maml:name>System.Int32</maml:name>
+        </dev:type>
+      </command:parameter>
+      <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="true (ByValue)" position="Named" aliases="none">
+        <maml:name>InputObject</maml:name>
+        <maml:description>
+          <maml:para>Supplies one or more objects that describe the targets to measure, such as
+records from `Get-Completer`. Every piped object binds here. Input objects
+expose CommandName with IsNative/Native or ParameterName, or a Key,
+RegistrationKey, or RuntimeKey together with IsNative/Native. Each object is
+resolved on its own, so an object that cannot be resolved is reported and the
+rest are still measured.</maml:para>
+        </maml:description>
+        <command:parameterValue required="true" variableLength="true">System.Object[]</command:parameterValue>
+        <dev:type>
+          <maml:name>System.Object[]</maml:name>
+        </dev:type>
+      </command:parameter>
+      <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="Named" aliases="none">
+        <maml:name>InputText</maml:name>
+        <maml:description>
+          <maml:para>The command line to measure, as typed. One line applies to every target. The
+default is `'&lt;CommandName&gt; '` for a native target and
+`'&lt;CommandName&gt; -&lt;ParameterName&gt; '` for a parameter target.</maml:para>
+        </maml:description>
+        <command:parameterValue required="true" variableLength="true">System.String</command:parameterValue>
+        <dev:type>
+          <maml:name>System.String</maml:name>
+        </dev:type>
+      </command:parameter>
+      <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="false" position="Named" aliases="IsNative">
+        <maml:name>Native</maml:name>
+        <maml:description>
+          <maml:para>Targets native completer registrations instead of command parameter completers.</maml:para>
+        </maml:description>
+        <dev:type>
+          <maml:name>System.Management.Automation.SwitchParameter</maml:name>
+        </dev:type>
+      </command:parameter>
+      <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="false" position="Named" aliases="none">
+        <maml:name>ParameterName</maml:name>
+        <maml:description>
+          <maml:para>Specifies one or more parameter names for command-parameter targets.</maml:para>
+        </maml:description>
+        <command:parameterValue required="true" variableLength="true">System.String[]</command:parameterValue>
+        <dev:type>
+          <maml:name>System.String[]</maml:name>
+        </dev:type>
+      </command:parameter>
+    </command:parameters>
+    <command:inputTypes>
+      <command:inputType>
+        <dev:type>
+          <maml:name>System.Object[]</maml:name>
+        </dev:type>
+        <maml:description>
+          <maml:para />
+        </maml:description>
+      </command:inputType>
+    </command:inputTypes>
+    <command:returnValues>
+      <command:returnValue>
+        <dev:type>
+          <maml:name>CompleterActions.CompleterMeasurement</maml:name>
+        </dev:type>
+        <maml:description>
+          <maml:para>Returns one record per measured target, with the `State` before the call, the
+line, cursor, and word used, the load and call times in milliseconds, the
+number of results and of discarded items, the number of errors written, and
+the terminating, load, or not-called error.</maml:para>
+        </maml:description>
+      </command:returnValue>
+    </command:returnValues>
+    <maml:alertSet>
+      <maml:alert>
+        <maml:para />
+      </maml:alert>
+    </maml:alertSet>
+    <command:examples>
+      <command:example>
+        <maml:title>--------- EXAMPLE 1 ---------</maml:title>
+        <maml:introduction>
+          <maml:para>```PowerShell
+Measure-Completer -CommandName git | Sort-Object ElapsedMilliseconds -Descending
+```</maml:para>
+          <maml:para>&#x80;</maml:para>
+          <maml:para>Measures every completer registered for git and lists the slowest first.</maml:para>
+        </maml:introduction>
+        <dev:code />
+        <dev:remarks />
+      </command:example>
+      <command:example>
+        <maml:title>--------- EXAMPLE 2 ---------</maml:title>
+        <maml:introduction>
+          <maml:para>```PowerShell
+Get-Completer -State Pending | Measure-Completer
+```</maml:para>
+          <maml:para>&#x80;</maml:para>
+          <maml:para>Loads every lazy registration that has not loaded yet and reports how long
+each load and first call took.</maml:para>
+        </maml:introduction>
+        <dev:code />
+        <dev:remarks />
+      </command:example>
+      <command:example>
+        <maml:title>--------- EXAMPLE 3 ---------</maml:title>
+        <maml:introduction>
+          <maml:para>```PowerShell
+Measure-Completer -CommandName Invoke-Build -ParameterName Task -InputText 'Invoke-Build -Task bu -File ./x.build.ps1' -CursorPosition 21
+```</maml:para>
+          <maml:para>&#x80;</maml:para>
+          <maml:para>Measures the `Task` completer for the word under the cursor, `bu`, rather than
+the end of the line.</maml:para>
+        </maml:introduction>
+        <dev:code />
+        <dev:remarks />
+      </command:example>
+    </command:examples>
+    <command:relatedLinks>
+      <maml:navigationLink>
+        <maml:linkText>Online Version</maml:linkText>
+        <maml:uri>https://github.com/tstager/CompleterActions/blob/main/src/docs/CompleterActions/Measure-Completer.md</maml:uri>
+      </maml:navigationLink>
+      <maml:navigationLink>
+        <maml:linkText>Get-Completer</maml:linkText>
+        <maml:uri />
+      </maml:navigationLink>
+      <maml:navigationLink>
+        <maml:linkText>Test-CompleterRegistration</maml:linkText>
+        <maml:uri />
+      </maml:navigationLink>
+      <maml:navigationLink>
+        <maml:linkText>Reset-Completer</maml:linkText>
         <maml:uri />
       </maml:navigationLink>
     </command:relatedLinks>
@@ -2045,8 +2498,9 @@ native command whose name contains a colon, such as an alias named
 the key's lowercasing merges, such as one spelled with the Kelvin sign
 (U+212A) and one with the letter K. Each target is updated transactionally:
 if the runtime or managed write fails, the previous runtime and managed state are
-restored and any rollback failure is reported alongside the original error. The
-command supports array inputs for command and parameter targets, and it can
+restored and any rollback failure is reported alongside the original error.
+With `-FromGenerator` the targets of one call are one transaction instead, as
+described below. The command supports array inputs for command and parameter targets, and it can
 also accept pipeline `InputObject` values that describe the target and expose a
 `ScriptBlock` property.
 
@@ -2079,7 +2533,56 @@ before it failed, for example with `Register-Completer -Force` or
 Nothing is written to the host. Registering the same target again with `-Force`
 retries the load, or use `Reset-Completer`. Lazy loading runs entirely inside
 the ordinary completer call; it never hooks key handlers, replaces
-`TabExpansion2`, or changes PSReadLine options.</maml:para>
+`TabExpansion2`, or changes PSReadLine options.
+
+With `-FromGenerator` the command registers the PowerShell completion script a
+tool prints, such as the output of `rustup completions powershell`. It runs the
+program once, checks the text it printed, runs that text once in a capture
+module, and registers the native completers `-CommandName` names. Every target
+is checked before any is written and the targets are written together, so when
+one cannot be registered none is, and a failed write restores every target of
+the call. The records are `Active` and `Managed`, with `Trusted` `True`, no
+`ScriptPath`, the capture module as `ImportModule`, and the `-FromGenerator`
+string as `Generator`. A target whose live record carries the same `Generator`
+and a completer with exactly the same text is left as it is, so running the
+same line twice, as a profile dot-sourced twice does, is a no-op; the generator
+still runs, because its output is what is compared. Any other registration over
+an existing one needs `-Force`: a changed completer text after the tool was
+upgraded, another generator string, a record that is not a generator's, a stale
+record, or an entry made outside this module.
+
+The text a generator prints is trusted code. `-FromGenerator` runs the program
+you name, once, then runs the PowerShell it printed with your session's full
+rights, before any record exists. It is the trust of the usual profile line
+`&lt;tool&gt; completion powershell | Out-String | Invoke-Expression`. As for that
+line, the execution policy does not apply to the text, which runs as a script
+block and is never a file, and the strict grammar is never applied. The checks
+are guard rails against accidents, not a sandbox. The checks of the printed
+text catch the wrong shell's output, text that is not PowerShell, and the known
+ways a completion script replaces PowerShell's entry points; the neutralised
+commands catch the known session-altering commands when they are called by
+their plain names. Neither stops code that means to get past them, and these
+get past them: a module-qualified call, such as
+`PSReadLine\Set-PSReadLineOption` or
+`Microsoft.PowerShell.Core\Register-ArgumentCompleter`, which writes the live
+completer table while the text runs and leaves the entry there even when the
+call then fails; a call through `&amp; (Get-Command ... -CommandType Cmdlet)`, a
+.NET call such as `[Microsoft.PowerShell.PSConsoleReadLine]::SetKeyHandler`, or
+the function and variable drives (`Set-Item Function:global:x`); a `$global:`
+assignment, `Set-Variable -Scope Global`, and `Set-Alias` or `New-Alias` with a
+numeric scope (`-Scope 1` from the text's top level is the global scope); any
+text the script runs through `Invoke-Expression`, which skips every check of the
+printed text, so a labeled `break` or `continue` there that names a loop of the
+caller leaves `Register-Completer` with no error and no output and registers
+nothing, and any program it starts, which is found by ordinary command lookup
+and runs without the output limit, the deadline, or closed standard input; a
+labeled `break` or `continue` in a function or script block that the text
+defines in a loop with that label but calls after the loop has ended, which the
+checks pass, as they cannot tell that call from one inside the loop, and which
+leaves `Register-Completer` in the same way; files, the registry, the network,
+processes, and environment variables, apart from the restore described under
+`-FromGenerator`; and whatever the completer does at each tab press later. What
+the text and the capture do in constrained language mode was not verified.</maml:para>
     </maml:description>
     <command:syntax>
       <command:syntaxItem>
@@ -2106,6 +2609,53 @@ the ordinary completer call; it never hooks key handlers, replaces
           <command:parameterValue required="true" variableLength="false">scriptblock</command:parameterValue>
           <dev:type>
             <maml:name>System.Management.Automation.ScriptBlock</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>Force</maml:name>
+          <maml:description />
+          <dev:type>
+            <maml:name>System.Management.Automation.SwitchParameter</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>PassThru</maml:name>
+          <maml:description />
+          <dev:type>
+            <maml:name>System.Management.Automation.SwitchParameter</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>WhatIf</maml:name>
+          <maml:description />
+          <dev:type>
+            <maml:name>System.Management.Automation.SwitchParameter</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>Confirm</maml:name>
+          <maml:description />
+          <dev:type>
+            <maml:name>System.Management.Automation.SwitchParameter</maml:name>
+          </dev:type>
+        </command:parameter>
+      </command:syntaxItem>
+      <command:syntaxItem>
+        <maml:name>Register-Completer</maml:name>
+        <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>CommandName</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">string[]</command:parameterValue>
+          <dev:type>
+            <maml:name>System.String[]</maml:name>
+          </dev:type>
+        </command:parameter>
+        <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
+          <maml:name>FromGenerator</maml:name>
+          <maml:description />
+          <command:parameterValue required="true" variableLength="false">string</command:parameterValue>
+          <dev:type>
+            <maml:name>System.String</maml:name>
           </dev:type>
         </command:parameter>
         <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="named" aliases="none">
@@ -2390,7 +2940,14 @@ the ordinary completer call; it never hooks key handlers, replaces
           <maml:para>Specifies one or more command names whose completers should be registered.
 With `-Lazy` the parameter names the targets the script owns; it is required
 with `-Trusted` and optional under the strict tier, where every name given must
-be one the script registers.</maml:para>
+be one the script registers. With `-FromGenerator` it is required and names the
+native targets to register: the printed script must register each of them
+natively, a name given twice is registered once, and each record carries the
+name as given. The script's other registrations are not registered, and
+`-Verbose` names each of them. No `.exe` twin is added: a completer for
+`rustup` also answers `rustup.exe` and a full path, but one for `gh.exe` does
+not answer `gh`, so `-CommandName gh, gh.exe` fails for a script that registers
+`gh`.</maml:para>
         </maml:description>
         <command:parameterValue required="true" variableLength="true">System.String[]</command:parameterValue>
         <dev:type>
@@ -2414,10 +2971,65 @@ the new completer, including a stale managed record whose live runtime value
 was changed outside this module and a `Failed` lazy record whose load should be
 retried; `Reset-Completer` retries that load without registering it again.
 A script block from a new instance of the module that registered a live
-managed record replaces it without `-Force`; see the description.</maml:para>
+managed record replaces it without `-Force`; see the description. With
+`-FromGenerator`, `-Force` replaces every target the call names, a record from
+the same generator with the same completer text included.</maml:para>
         </maml:description>
         <dev:type>
           <maml:name>System.Management.Automation.SwitchParameter</maml:name>
+        </dev:type>
+      </command:parameter>
+      <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="false" position="Named" aliases="none">
+        <maml:name>FromGenerator</maml:name>
+        <maml:description>
+          <maml:para>A command that prints a PowerShell completion script, such as
+`rustup completions powershell` or `gh completion -s powershell`. The string is
+parsed as PowerShell and must be one program followed by literal arguments:
+bare words, quoted strings without variables, numbers, and parameter tokens
+without an attached argument. A leading `&amp;` allows a quoted program path.
+Nothing in it is expanded, and a relative path in an argument resolves against
+the temporary directory, where the program runs.</maml:para>
+          <maml:para>The program is resolved as an application only, so no function, alias, or
+script of that name runs; on Windows it must be a console `.exe` or an app
+execution alias for one. A tool whose name resolves to a `.cmd`, `.bat`, or
+`.ps1` shim first, such as `npm`, `pnpm`, or `code`, cannot be named; name the
+console `.exe` the shim starts, when there is one. The program runs once,
+without a shell, with standard input closed, the temporary directory as its
+working directory, `NO_COLOR=1`, and a 5-second deadline. The call fails when
+the program cannot be started, is still running at the deadline, leaves a
+process holding its output, exits with a code other than 0, or writes more than
+1048576 bytes, or nothing but blank text, to standard output. Standard error is
+never the script: a failure quotes its first lines, and a run that succeeds
+with standard error gives one warning.</maml:para>
+          <maml:para>Before any of it runs, the printed text is refused when it does not parse,
+defines a function or filter named `TabExpansion` or `TabExpansion2`, defines a
+`global:` function, calls neither `Register-ArgumentCompleter` nor
+`Invoke-Expression`, or holds a `break` or `continue` whose label no loop or
+`switch` around it in the text defines, or whose label is not a literal name,
+which would end or skip a loop of the caller without an error. A loop is around
+a statement in its body, not in its header, and a `switch` anywhere but in its
+condition, as only there does PowerShell take the jump. The text then
+runs once, as one script block dot-sourced in a new capture module, with the
+`Stop` error preference, so any error fails the call; the preference is
+read-only there, so a text that assigns `$ErrorActionPreference` at its top
+level fails too. An `exit`, or an unlabeled `break` or `continue` at its top
+level, ends the text there, and what it registered before is captured. In that
+module `Register-ArgumentCompleter` records each registration instead of writing
+it, and `Set-PSReadLineKeyHandler`, `Remove-PSReadLineKeyHandler`,
+`Set-PSReadLineOption`, `Import-Module`, and `Set-Alias` or `New-Alias` with
+`-Scope Global` do nothing, with one warning for each of them called. Afterwards
+the recorder, those commands, and the `Stop` preference are removed from the
+module, so the captured completers run under the session's preference and reach
+the real commands at each tab press. When the text fails, the process
+environment variables it set or removed are put back as they were; anything else
+it did stays. The script must register at least one completer.</maml:para>
+          <maml:para>Under `-WhatIf` the program does not run, so the targets it would register are
+unknown until it runs; a string or a program that would be refused is refused
+under `-WhatIf` too.</maml:para>
+        </maml:description>
+        <command:parameterValue required="true" variableLength="true">System.String</command:parameterValue>
+        <dev:type>
+          <maml:name>System.String</maml:name>
         </dev:type>
       </command:parameter>
       <command:parameter required="true" variableLength="false" globbing="false" pipelineInput="true (ByValue)" position="Named" aliases="none">
@@ -2445,7 +3057,12 @@ object that has only one of them names the target whose runtime key is that
 key, apart from letter case, whether or not it is registered. Such an object
 is rejected while a registered target of its kind has the key under a name
 that the lowercasing merged into it, such as a name spelled with the Kelvin
-sign (U+212A) for a key spelled with the letter k.</maml:para>
+sign (U+212A) for a key spelled with the letter k. A generator's record from
+`Get-Completer` is not carried as trusted: with `-Force` it is replaced by the
+record built from its script block, which is no generator's, so its
+`Generator` is empty and `Trusted` is `False`. Without `-Force`, a generator's
+record whose script block is still the target's live completer is kept as it
+is.</maml:para>
         </maml:description>
         <command:parameterValue required="true" variableLength="true">System.Object[]</command:parameterValue>
         <dev:type>
@@ -2500,7 +3117,9 @@ registrations.</maml:para>
         <maml:description>
           <maml:para>Returns the managed registration records that were created or reused. A
 reused record keeps its own `ScriptPath` and `Trusted` values; those of the
-input are not applied to it.</maml:para>
+input are not applied to it. With `-FromGenerator` the records are written in
+`-CommandName` order, and a target that was already registered from the same
+generator with the same completer text returns its existing record.</maml:para>
         </maml:description>
         <dev:type>
           <maml:name>System.Management.Automation.SwitchParameter</maml:name>
@@ -2585,7 +3204,8 @@ the grammar when it is registered and again when it loads.</maml:para>
         <maml:description>
           <maml:para>When -PassThru is used, returns `CompleterActions.CompleterRegistration`
 records. Lazy registrations carry `State` `Pending`, the `ScriptPath` they
-load, and `Trusted`.</maml:para>
+load, and `Trusted`. Registrations from `-FromGenerator` carry the generator
+string in `Generator`, which is empty on every other record.</maml:para>
         </maml:description>
       </command:returnValue>
     </command:returnValues>
@@ -2648,6 +3268,38 @@ have been fixed.</maml:para>
         <dev:code />
         <dev:remarks />
       </command:example>
+      <command:example>
+        <maml:title>--------- EXAMPLE 5 ---------</maml:title>
+        <maml:introduction>
+          <maml:para>```PowerShell
+Register-Completer -CommandName rustup -FromGenerator 'rustup completions powershell'
+```</maml:para>
+          <maml:para>&#x80;</maml:para>
+          <maml:para>Runs `rustup` once, runs the completion script it prints in a capture module,
+and registers its native completer for `rustup` as a managed, trusted record.</maml:para>
+        </maml:introduction>
+        <dev:code />
+        <dev:remarks />
+      </command:example>
+      <command:example>
+        <maml:title>--------- EXAMPLE 6 ---------</maml:title>
+        <maml:introduction>
+          <maml:para>```PowerShell
+Register-Completer -CommandName gh -FromGenerator 'gh completion -s powershell' -PassThru |
+    Format-List CommandName, State, Trusted, Generator
+```</maml:para>
+          <maml:para>&#x80;</maml:para>
+          <maml:para>Registers the completion script `gh` prints and shows the record. The script
+keeps its completer in a variable, registers it without `-Native`, and calls
+two helper functions it defines. The completer is registered as native, as
+PowerShell stores that form, and finds the helpers in the capture module at
+each tab press. Running the same line again in the session, as a profile
+dot-sourced twice does, is a no-op while `gh` prints the same completer; after
+an upgrade that changes it, add `-Force`.</maml:para>
+        </maml:introduction>
+        <dev:code />
+        <dev:remarks />
+      </command:example>
     </command:examples>
     <command:relatedLinks>
       <maml:navigationLink>
@@ -2698,9 +3350,16 @@ and the first of these rules that applies decides it:
   registered is reported as not found.
 - `Pending`: nothing changes and no confirmation is asked. `-Verbose` says it
   is already pending, and `-PassThru` returns the current record.
-- `Stale`, or `Failed` with a live value created outside the module: an error.
+- `Stale` or `Failed` with a live value created outside the module: an error.
   Use `Register-Completer -Force` to register it again, or
-  `Unregister-Completer -AllowUnmanaged` to remove an outside value.
+  `Unregister-Completer -AllowUnmanaged` to remove the outside value.
+- Registered with `Register-Completer -FromGenerator`: an error, because
+  there is no script to reload. It names the generator and gives the line
+  that runs it again,
+  `Register-Completer -CommandName &lt;names&gt; -FromGenerator '&lt;generator&gt;' -Force`,
+  where `&lt;names&gt;` is every target registered from that generator and each
+  single quote in the generator is doubled, so the line runs as written.
+- `Stale`: an error. Use `Register-Completer -Force` to register it again.
 - Registered from a script block, with no `ScriptPath`: an error, because
   there is nothing to reload.
 - `ScriptPath` no longer exists: an error. Restore the script, or remove the

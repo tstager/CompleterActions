@@ -14,7 +14,7 @@ title: CompleterActions Module
 
 ## Description
 
-The records the commands return, `CompleterActions.CompleterRegistration`, `CompleterActions.ImportedCompleterRegistration`, `CompleterActions.CompleterScriptFinding`, and `CompleterActions.CompletionMatch`, and the `CompleterActions.CompleterState` and `CompleterActions.CompleterType` enums are public .NET types in `CompleterActions.Core.dll`, which the manifest loads, so their type literals resolve in any script once the module is imported; `about_CompleterActions_Migration` lists what changed from the 2.x classes.
+The records the commands return, `CompleterActions.CompleterRegistration`, `CompleterActions.ImportedCompleterRegistration`, `CompleterActions.CompleterScriptFinding`, `CompleterActions.CompletionMatch`, and `CompleterActions.CompleterMeasurement`, and the `CompleterActions.CompleterState` and `CompleterActions.CompleterType` enums are public .NET types in `CompleterActions.Core.dll`, which the manifest loads, so their type literals resolve in any script once the module is imported; `about_CompleterActions_Migration` lists what changed from the 2.x classes.
 
 ## CompleterActions
 
@@ -33,6 +33,10 @@ Imports self-contained completer scripts into registration input objects.
 ### [Import-CompleterSet](Import-CompleterSet.md)
 
 Validates a completer set file and registers every script it lists.
+
+### [Measure-Completer](Measure-Completer.md)
+
+Calls the registered completer of each target once, the way the engine does, and reports how long it took, what it returned, and any error it raised.
 
 ### [New-CompleterScript](New-CompleterScript.md)
 

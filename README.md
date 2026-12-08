@@ -25,6 +25,8 @@
 - Describe a whole completer repository in one set file, validate it up front, and register it with a single command
 - Check completer scripts against the strict grammar and get findings with line numbers and fix hints
 - Verify a registration by running tab completion for an input and getting the matches back as objects
+- Measure each completer of a command: its time, its result count, and the error it raised
+- Register the completion script a tool prints, such as `gh completion -s powershell`, as managed completers
 - Query module-managed registrations and runtime-discovered registrations
 - Remove managed registrations cleanly from both runtime and module state
 - Require explicit opt-in before removing unmanaged runtime registrations
@@ -39,8 +41,9 @@
 | `Get-Completer` | Lists completer registrations known to the module or discovered from the current runtime, filtered by `-State` and sorted by type, command, and parameter |
 | `Import-CompleterScript` | Converts standalone completer scripts into objects that can be piped to `Register-Completer -InputObject`; strict grammar by default, `-Trusted` to run the script as-is |
 | `Import-CompleterSet` | Validates every entry of a completer set up front, then registers the whole set lazily; `-SkipInvalid` warns and registers the rest; `-Name` imports an installed completer set package, and `-MinimumVersion` or `-RequiredVersion` pins its version |
+| `Measure-Completer` | Calls the registered completer of each target once, the way the engine does, and reports the time it took, the results it returned, and any error it raised; measuring a Pending target loads it and reports the load time separately |
 | `New-CompleterScript` | Writes a completer script skeleton for a native command, with subcommand and option tables read from its help, that passes `Test-CompleterScript` as written; `-Documentation` writes a markdown file beside it |
-| `Register-Completer` | Registers a managed completer and records it in module state; `-Path -Lazy` registers a completer script that loads on its first tab press |
+| `Register-Completer` | Registers a managed completer and records it in module state; `-Path -Lazy` registers a completer script that loads on its first tab press; `-FromGenerator` registers the completion script a tool prints, such as `rustup completions powershell`, in the trusted tier |
 | `Reset-Completer` | Returns a Failed or Active script-backed completer to Pending so its script loads again on the next tab press |
 | `Test-CompleterRegistration` | Runs tab completion for an input against a registered target and returns the completion matches; `-TargetOnly` keeps only the ones the target's own completer produced |
 | `Test-CompleterScript` | Checks completer scripts against the strict import grammar and returns findings with line, column, construct, and a fix hint |
@@ -197,6 +200,27 @@ Get-Completer -CommandName Invoke-DemoTool -ParameterName Name |
     Test-CompleterRegistration -InputText 'Invoke-DemoTool -Name a'
 ```
 
+### Measure completers
+
+```powershell
+# One record per git target: state, load and call time, result count, and error
+Measure-Completer -CommandName git | Sort-Object ElapsedMilliseconds -Descending
+
+# Load every lazy registration now and see how long each load and first call took
+Get-Completer -State Pending | Measure-Completer
+```
+
+`Measure-Completer` calls each completer directly with the arguments the engine would pass, so it reports an exception the engine would swallow and times a lazy load apart from the call. It runs the completer with `$ErrorActionPreference` `Continue`, and it never touches PSReadLine.
+
+### Register a tool's own completion script
+
+```powershell
+# Instead of: rustup completions powershell | Out-String | Invoke-Expression
+Register-Completer -CommandName rustup -FromGenerator 'rustup completions powershell'
+```
+
+The program runs once, and the PowerShell it prints runs once in a capture module, with your session's rights: it is trusted code, as for the `Invoke-Expression` line it replaces. Checks refuse the wrong shell's output and a script that replaces `TabExpansion2`, and `Set-PSReadLineKeyHandler`, `Remove-PSReadLineKeyHandler`, `Set-PSReadLineOption`, `Import-Module`, and `Set-Alias` or `New-Alias` with `-Scope Global` are not run when a script calls them by their plain names, but these are guard rails, not a sandbox. Every target `-CommandName` names is registered, or none is, and the same line again is a no-op while the tool prints the same completer. A tool whose name resolves to a `.cmd` shim on Windows, such as `npm`, cannot be named. `about_Import_Completers` covers it in full, under REGISTERING A TOOL'S OWN COMPLETION SCRIPT.
+
 ### Query registrations
 
 ```powershell
@@ -286,7 +310,9 @@ Registration records use the `CompleterActions.CompleterRegistration` type and h
 
 `Test-CompleterScript` returns `CompleterActions.CompleterScriptFinding` records shown as a list grouped by script path, with `Line`, `Column`, `Severity`, `Construct`, `Message`, and `Hint`. A conforming script returns nothing. `Test-CompleterRegistration` returns `CompleterActions.CompletionMatch` records shown as a table grouped by target key, with `CompletionText`, `ListItemText`, `ResultType`, `FromTarget`, and `ToolTip`. `FromTarget` is `$true` only for a match the target's own completer produced, not for one the engine returned without it, such as a fallback file name.
 
-Types: the four record types and the two enums are public .NET types in the `CompleterActions` namespace, compiled into `CompleterActions.Core.dll`, which the manifest loads through `RequiredAssemblies`: `CompleterActions.CompleterRegistration`, `CompleterActions.ImportedCompleterRegistration`, `CompleterActions.CompleterScriptFinding`, `CompleterActions.CompletionMatch`, `CompleterActions.CompleterState`, and `CompleterActions.CompleterType`. Once the module is imported their type literals resolve in any script, string properties without a value are `''`, and `PSTypeNames[0]` is the full type name the format file selects on:
+`Measure-Completer` returns `CompleterActions.CompleterMeasurement` records shown as a table with `Command`, `Parameter`, `State`, `Load (ms)`, `Elapsed (ms)`, `Results`, `Discarded`, and `Error`, the times to two decimal places and blank when the completer was not loaded or not called. A registration made with `Register-Completer -FromGenerator` carries the generator string in the `Generator` property, appended after the 3.0 properties and empty on every other record; it is not in the default view.
+
+Types: the five record types and the two enums are public .NET types in the `CompleterActions` namespace, compiled into `CompleterActions.Core.dll`, which the manifest loads through `RequiredAssemblies`: `CompleterActions.CompleterRegistration`, `CompleterActions.ImportedCompleterRegistration`, `CompleterActions.CompleterScriptFinding`, `CompleterActions.CompletionMatch`, `CompleterActions.CompleterMeasurement`, `CompleterActions.CompleterState`, and `CompleterActions.CompleterType`. Once the module is imported their type literals resolve in any script, string properties without a value are `''`, and `PSTypeNames[0]` is the full type name the format file selects on:
 
 ```powershell
 $record = Get-Completer -CommandName git -Native
@@ -385,12 +411,13 @@ A failed release can be rerun. `Publish_build` publishes nothing when the PowerS
 - `CompleterActions.psd1` is the root manifest and defines the exported functions, the compiled assembly it loads through `RequiredAssemblies` (`lib/CompleterActions.Core.dll`), formatting file, and PowerShell/Core compatibility.
 - `CompleterActions.psm1` is a lightweight root loader that dot-sources `src\Private` and `src\Public`, runs `src\Bootstrap.ps1`, and exports the public function set.
 - `src\Bootstrap.ps1` holds the import-time work shared by the source root module and the packaged module: the runtime capability probe and module state initialization. The build appends it to the packaged `.psm1` after the function definitions.
-- `src\Core` is the C# project `CompleterActions.Core.csproj` (`net8.0`, referencing `System.Management.Automation` 7.4.0). Its `Types` folder holds the public record types (`CompleterRegistration`, `ImportedCompleterRegistration`, `CompleterScriptFinding`, `CompletionMatch`) and the `CompleterState` and `CompleterType` enums in the `CompleterActions` namespace; its `Engine` and `Grammar` folders hold the engine access and the strict grammar walk in `CompleterActions.Internal`. The `compile` task builds it and copies `CompleterActions.Core.dll` to `lib\`, where the source manifest finds it, and `build` places it in `build\CompleterActions\lib\`; the assembly is never tracked in git.
+- `src\Core` is the C# project `CompleterActions.Core.csproj` (`net8.0`, referencing `System.Management.Automation` 7.4.0). Its `Types` folder holds the public record types (`CompleterRegistration`, `ImportedCompleterRegistration`, `CompleterScriptFinding`, `CompletionMatch`, `CompleterMeasurement`) and the `CompleterState` and `CompleterType` enums in the `CompleterActions` namespace; its `Engine` and `Grammar` folders hold the engine access and the strict grammar walk in `CompleterActions.Internal`. The `compile` task builds it and copies `CompleterActions.Core.dll` to `lib\`, where the source manifest finds it, and `build` places it in `build\CompleterActions\lib\`; the assembly is never tracked in git.
 - `src\Public` contains the user-facing command surface:
   - `Export-CompleterSet`
   - `Get-Completer`
   - `Import-CompleterScript`
   - `Import-CompleterSet`
+  - `Measure-Completer`
   - `New-CompleterScript`
   - `Register-Completer`
   - `Reset-Completer`

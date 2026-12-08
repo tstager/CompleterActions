@@ -44,10 +44,14 @@ Indicates that the lazy target being invoked is a native command completer.
 .PARAMETER ArgumentList
 The arguments the completion engine passed to the completer.
 
+.PARAMETER LoadOnly
+Returns after the load instead of delegating the call, so Measure-Completer can
+time the load and the call apart.
+
 .OUTPUTS
 System.Management.Automation.CompletionResult
 Whatever the loaded completer returns for the delegated call. Nothing when the
-load fails.
+load fails, or with -LoadOnly.
 #>
 function Invoke-CompleterLazyStub
 {
@@ -64,7 +68,10 @@ function Invoke-CompleterLazyStub
         [Parameter()]
         [AllowNull()]
         [AllowEmptyCollection()]
-        [object[]] $ArgumentList = @()
+        [object[]] $ArgumentList = @(),
+
+        [Parameter()]
+        [switch] $LoadOnly
     )
 
     $callerErrorActionPreference = $ErrorActionPreference
@@ -189,6 +196,11 @@ function Invoke-CompleterLazyStub
     }
 
     $ErrorActionPreference = $callerErrorActionPreference
+
+    if ($LoadOnly)
+    {
+        return
+    }
 
     & $realScriptBlock @ArgumentList
 }

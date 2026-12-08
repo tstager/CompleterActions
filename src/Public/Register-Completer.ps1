@@ -61,6 +61,8 @@ key's lowercasing merges, such as one spelled with the Kelvin sign (U+212A)
 and one with the letter K. Each target is updated transactionally: if
 the runtime or managed write fails, the previous runtime and managed state are
 restored and any rollback failure is reported alongside the original error.
+With -FromGenerator the targets of one call are one transaction instead, as
+described below.
 The command supports array inputs for command and parameter targets, and it
 can also accept pipeline InputObject values that describe the target and
 expose a ScriptBlock property.
@@ -95,6 +97,54 @@ Reset-Completer. Lazy loading runs entirely inside the ordinary
 completer call; it never hooks key handlers, replaces TabExpansion2, or changes
 PSReadLine options.
 
+With -FromGenerator the command registers the PowerShell completion script a
+tool prints, such as the output of 'rustup completions powershell'. It runs the
+program once, checks the text it printed, runs that text once in a capture
+module, and registers the native completers -CommandName names. Every target is
+checked before any is written and the targets are written together, so when
+one cannot be registered none is, and a failed write restores every target of
+the call. The records are Active and Managed, with Trusted True, no ScriptPath,
+the capture module as ImportModule, and the -FromGenerator string as Generator.
+A target whose live record carries the same Generator and a completer with
+exactly the same text is left as it is, so running the same line twice, as a
+profile dot-sourced twice does, is a no-op; the generator still runs, because
+its output is what is compared. Any other registration over an existing one
+needs -Force: a changed completer text after the tool was upgraded, another
+generator string, a record that is not a generator's, a stale record, or an
+entry made outside this module.
+
+The text a generator prints is trusted code. -FromGenerator runs the program
+you name, once, then runs the PowerShell it printed with your session's full
+rights, before any record exists. It is the trust of the usual profile line
+'<tool> completion powershell | Out-String | Invoke-Expression'. As for that
+line, the execution policy does not apply to the text, which runs as a script
+block and is never a file, and the strict grammar is never applied. The checks
+are guard rails against accidents, not a sandbox. The checks of the printed
+text catch the wrong shell's output, text that is not PowerShell, and the known
+ways a completion script replaces PowerShell's entry points; the neutralised
+commands catch the known session-altering commands when they are called by
+their plain names. Neither stops code that means to get past them, and these
+get past them: a module-qualified call, such as PSReadLine\Set-PSReadLineOption
+or Microsoft.PowerShell.Core\Register-ArgumentCompleter, which writes the live
+completer table while the text runs and leaves the entry there even when the
+call then fails; a call through & (Get-Command ... -CommandType Cmdlet), a .NET
+call such as [Microsoft.PowerShell.PSConsoleReadLine]::SetKeyHandler, or the
+function and variable drives (Set-Item Function:global:x); a $global:
+assignment, Set-Variable -Scope Global, and Set-Alias or New-Alias with a
+numeric scope (-Scope 1 from the text's top level is the global scope); any
+text the script runs through Invoke-Expression, which skips every check of the
+printed text, so a labeled break or continue there that names a loop of the
+caller leaves Register-Completer with no error and no output and registers
+nothing, and any program it starts, which is found by ordinary command lookup
+and runs without the output limit, the deadline, or closed standard input; a
+labeled break or continue in a function or script block that the text defines
+in a loop with that label but calls after the loop has ended, which the checks
+pass, as they cannot tell that call from one inside the loop, and which leaves
+Register-Completer in the same way; files, the registry, the network,
+processes, and environment variables, apart from the restore described under
+-FromGenerator; and whatever the completer does at each tab press later. What
+the text and the capture do in constrained language mode was not verified.
+
 .PARAMETER InputObject
 Supplies one or more objects that describe completer targets. Input objects must
 expose CommandName with IsNative/Native or ParameterName, or a Key,
@@ -117,13 +167,23 @@ has only one of them names the target whose runtime key is that key, apart
 from letter case, whether or not it is registered. Such an object is rejected
 while a registered target of its kind has the key under a name that the
 lowercasing merged into it, such as a name spelled with the Kelvin sign
-(U+212A) for a key spelled with the letter k.
+(U+212A) for a key spelled with the letter k. A generator's record from
+Get-Completer is not carried as trusted: with -Force it is replaced by the
+record built from its script block, which is no generator's, so its Generator
+is empty and Trusted is False. Without -Force, a generator's record whose script
+block is still the target's live completer is kept as it is.
 
 .PARAMETER CommandName
 Specifies one or more command names whose completers should be registered.
 With -Lazy the parameter names the targets the script owns; it is required
 with -Trusted and optional under the strict tier, where every name given must
-be one the script registers.
+be one the script registers. With -FromGenerator it is required and names the
+native targets to register: the printed script must register each of them
+natively, a name given twice is registered once, and each record carries the
+name as given. The script's other registrations are not registered, and
+-Verbose names each of them. No .exe twin is added: a completer for 'rustup'
+also answers 'rustup.exe' and a full path, but one for 'gh.exe' does not answer
+'gh', so -CommandName gh, gh.exe fails for a script that registers gh.
 
 .PARAMETER ParameterName
 Specifies one or more parameter names for command-parameter completer
@@ -157,22 +217,77 @@ without the strict grammar. The targets must be supplied with -CommandName and
 is the strict tier, which validates the script against the grammar when it is
 registered and again when it loads.
 
+.PARAMETER FromGenerator
+A command that prints a PowerShell completion script, such as 'rustup
+completions powershell' or 'gh completion -s powershell'. The string is parsed
+as PowerShell and must be one program followed by literal arguments: bare
+words, quoted strings without variables, numbers, and parameter tokens without
+an attached argument. A leading & allows a quoted program path. Nothing in it is
+expanded, and a relative path in an argument resolves against the temporary
+directory, where the program runs.
+
+The program is resolved as an application only, so no function, alias, or
+script of that name runs; on Windows it must be a console .exe or an app
+execution alias for one. A tool whose name resolves to a .cmd, .bat, or .ps1
+shim first, such as npm, pnpm, or code, cannot be named; name the console .exe
+the shim starts, when there is one. The program runs once, without a shell,
+with standard input closed, the temporary directory as its working directory,
+NO_COLOR=1, and a 5-second deadline. The call fails when the program cannot be
+started, is still running at the deadline, leaves a process holding its output,
+exits with a code other than 0, or writes more than 1048576 bytes, or nothing
+but blank text, to standard output. Standard error is never the script: a
+failure quotes its first lines, and a run that succeeds with standard error
+gives one warning.
+
+Before any of it runs, the printed text is refused when it does not parse,
+defines a function or filter named TabExpansion or TabExpansion2, defines a
+global: function, calls neither Register-ArgumentCompleter nor
+Invoke-Expression, or holds a break or continue whose label no loop or switch
+around it in the text defines, or whose label is not a literal name, which
+would end or skip a loop of the caller without an error. A loop is around a
+statement in its body, not in its header, and a switch anywhere but in its
+condition, as only there does PowerShell take the jump. The text then runs
+once, as one script block dot-sourced in a new capture module, with the Stop
+error preference, so any error fails the call; the preference is read-only
+there, so a text that assigns $ErrorActionPreference at its top level fails too.
+An exit, or an unlabeled break or continue at its top level, ends the text
+there, and what it registered before is captured. In that module
+Register-ArgumentCompleter records each registration instead of writing it, and
+Set-PSReadLineKeyHandler, Remove-PSReadLineKeyHandler, Set-PSReadLineOption,
+Import-Module, and Set-Alias or New-Alias with -Scope Global do nothing, with
+one warning for each of them called. Afterwards the recorder, those commands,
+and the Stop preference are removed from the module, so the captured completers
+run under the session's preference and reach the real commands at each tab
+press. When the text fails, the process environment variables it set or removed
+are put back as they were; anything else it did stays. The script must register
+at least one completer.
+
+Under -WhatIf the program does not run, so the targets it would register are
+unknown until it runs; a string or a program that would be refused is refused
+under -WhatIf too.
+
 .PARAMETER Force
 Replaces an existing managed or runtime registration for the same target with
 the new completer, including a stale managed record whose live runtime value was
 changed outside this module and a Failed lazy record whose load should be
 retried; Reset-Completer retries that load without registering it again.
 A script block from a new instance of the module that registered a live
-managed record replaces it without -Force; see the description.
+managed record replaces it without -Force; see the description. With
+-FromGenerator, -Force replaces every target the call names, a record from the
+same generator with the same completer text included.
 
 .PARAMETER PassThru
 Returns the managed registration records that were created or reused. A
 reused record keeps its own ScriptPath and Trusted values; those of the input
-are not applied to it.
+are not applied to it. With -FromGenerator the records are written in
+-CommandName order, and a target that was already registered from the same
+generator with the same completer text returns its existing record.
 
 .OUTPUTS
 CompleterActions.CompleterRegistration
 When -PassThru is used, returns CompleterActions.CompleterRegistration records.
+Registrations from -FromGenerator carry the generator string in Generator,
+which is empty on every other record.
 
 .EXAMPLE
 PS> Register-Completer -CommandName demoexe -Native -ScriptBlock $nativeScriptBlock
@@ -198,6 +313,24 @@ PS> Get-Completer -State Failed | Reset-Completer
 
 Retries every lazy registration whose script failed to load, after the scripts
 have been fixed.
+
+.EXAMPLE
+PS> Register-Completer -CommandName rustup -FromGenerator 'rustup completions powershell'
+
+Runs rustup once, runs the completion script it prints in a capture module, and
+registers its native completer for rustup as a managed, trusted record.
+
+.EXAMPLE
+PS> Register-Completer -CommandName gh -FromGenerator 'gh completion -s powershell' -PassThru |
+    Format-List CommandName, State, Trusted, Generator
+
+Registers the completion script gh prints and shows the record. The script
+keeps its completer in a variable, registers it without -Native, and calls two
+helper functions it defines. The completer is registered as native, as
+PowerShell stores that form, and finds the helpers in the capture module at
+each tab press. Running the same line again in the session, as a profile
+dot-sourced twice does, is a no-op while gh prints the same completer; after
+an upgrade that changes it, add -Force.
 #>
 function Register-Completer
 {
@@ -212,6 +345,7 @@ function Register-Completer
         [Parameter(Mandatory, ParameterSetName = 'CommandParameter', ValueFromPipelineByPropertyName)]
         [Parameter(ParameterSetName = 'LazyPath')]
         [Parameter(ParameterSetName = 'LazyLiteralPath')]
+        [Parameter(Mandatory, ParameterSetName = 'Generator')]
         [ValidateNotNullOrEmpty()]
         [string[]] $CommandName,
 
@@ -248,6 +382,11 @@ function Register-Completer
         [Parameter(ParameterSetName = 'LazyLiteralPath')]
         [switch] $Trusted,
 
+        # Not validated here, so an empty string gets the generator rule's text.
+        [Parameter(Mandatory, ParameterSetName = 'Generator')]
+        [AllowEmptyString()]
+        [string] $FromGenerator,
+
         [Parameter()]
         [switch] $Force,
 
@@ -257,6 +396,144 @@ function Register-Completer
 
     process
     {
+        if ($PSCmdlet.ParameterSetName -eq 'Generator')
+        {
+            try
+            {
+                $command = ConvertTo-CompleterGeneratorCommand -Generator $FromGenerator
+                $application = Resolve-CompleterGeneratorApplication -Name $command.Program
+                Write-Verbose -Message "Resolved '$($command.Program)' to the application '$($application.Path)'."
+                $commandLine = (@($application.Path) + $command.Arguments) -join ' '
+
+                if (-not $PSCmdlet.ShouldProcess($CommandName -join ', ', "Register completers from the output of '$commandLine'"))
+                {
+                    return
+                }
+
+                $run = Invoke-CompleterGenerator -Application $application -Arguments $command.Arguments
+                Write-Verbose -Message "Ran '$commandLine': exit $($run.ExitCode), $($run.Bytes) bytes, $($run.ElapsedMilliseconds) ms."
+                Assert-CompleterGeneratorScript -Text $run.Text
+                $session = Import-CompleterScriptDefinition -Text $run.Text -Generator $FromGenerator
+
+                # Every registration the script made, natives first, each with the native
+                # name it registers or none; the engine keeps the last block a name gets.
+                $nativeBlocks = @{}
+                $nativeItems = [System.Collections.Generic.List[psobject]]::new()
+                $otherItems = [System.Collections.Generic.List[psobject]]::new()
+
+                foreach ($definition in $session.Definitions)
+                {
+                    switch ($definition.Kind)
+                    {
+                        'Native'
+                        {
+                            foreach ($name in $definition.CommandName)
+                            {
+                                $nativeBlocks[$name] = $definition.ScriptBlock
+                                $nativeItems.Add([pscustomobject] @{ Text = "'$name'"; Name = $name })
+                            }
+                        }
+                        'Parameter'
+                        {
+                            foreach ($name in $definition.CommandName)
+                            {
+                                foreach ($parameterName in $definition.ParameterName)
+                                {
+                                    $otherItems.Add([pscustomobject] @{ Text = "'$name' / '$parameterName' (parameter)"; Name = $null })
+                                }
+                            }
+                        }
+                        'EveryCommandParameter'
+                        {
+                            foreach ($parameterName in $definition.ParameterName)
+                            {
+                                $otherItems.Add([pscustomobject] @{ Text = "'$parameterName' (every command)"; Name = $null })
+                            }
+                        }
+                        default
+                        {
+                            $otherItems.Add([pscustomobject] @{ Text = '(native fallback)'; Name = $null })
+                        }
+                    }
+                }
+
+                $items = @($nativeItems) + @($otherItems)
+                Write-Verbose -Message "Captured $($items.Count) registrations from the output of '$FromGenerator': $($items.Text -join ', ')."
+
+                # An ordered dictionary matches its keys as the runtime compares its keys,
+                # ordinally ignoring case, and keeps the spelling -CommandName gives first.
+                $selectedBlocks = [ordered] @{}
+
+                foreach ($name in $CommandName)
+                {
+                    if ($selectedBlocks.Contains($name))
+                    {
+                        continue
+                    }
+
+                    if (-not $nativeBlocks.ContainsKey($name))
+                    {
+                        throw "The script the generator printed does not register a native completer for '$name'. It registers: $($items.Text -join ', ')."
+                    }
+
+                    $selectedBlocks[$name] = $nativeBlocks[$name]
+                }
+
+                foreach ($item in $items)
+                {
+                    if ($null -eq $item.Name -or -not $selectedBlocks.Contains($item.Name))
+                    {
+                        Write-Verbose -Message "The generator '$FromGenerator' also registers $($item.Text), which -CommandName does not name, so it was not registered."
+                    }
+                }
+
+                $registrations = @(
+                    foreach ($entry in $selectedBlocks.GetEnumerator())
+                    {
+                        New-CompleterRegistrationRecord -Target (Resolve-CompleterTarget -CommandName $entry.Key -Native) -ScriptBlock $entry.Value -Source 'Managed' -ImportModule $session.Module -State 'Active' -Trusted -Generator $FromGenerator
+                    }
+                )
+
+                # Every target is checked before any is written, and the batch is one write.
+                $conflicts = @(Resolve-CompleterRegistrationConflict -Registration $registrations -Force:$Force)
+
+                foreach ($conflict in $conflicts)
+                {
+                    if ($null -ne $conflict.Problem)
+                    {
+                        throw $conflict.Problem
+                    }
+                }
+
+                $storedRegistrations = @(Add-CompleterRegistration -Registration $registrations -Conflict $conflicts)
+
+                for ($index = 0; $index -lt $registrations.Count; $index++)
+                {
+                    $key = $registrations[$index].RuntimeKey
+
+                    if ($conflicts[$index].IsExisting)
+                    {
+                        Write-Verbose -Message "'$key' is already registered from the generator '$FromGenerator'."
+                    }
+                    else
+                    {
+                        Write-Verbose -Message "Registered '$key' from the generator '$FromGenerator'."
+                    }
+
+                    if ($PassThru)
+                    {
+                        $PSCmdlet.WriteObject((Copy-CompleterRegistration -Registration $storedRegistrations[$index]))
+                    }
+                }
+            }
+            catch
+            {
+                throw "Failed to register completers from the generator '$FromGenerator'. $($_.Exception.Message)"
+            }
+
+            return
+        }
+
         $resolvedInputs = @()
         $isLazy = $PSCmdlet.ParameterSetName -in 'LazyPath', 'LazyLiteralPath'
 
@@ -265,6 +542,17 @@ function Register-Completer
             if ($PSCmdlet.ParameterSetName -eq 'InputObject')
             {
                 $resolvedInputs = @($InputObject | Resolve-CompleterInputObject -RequireScriptBlock)
+
+                # A generator's record is trusted because its generator ran; the record
+                # built from its script block is no generator's. Any other object keeps
+                # its Trusted value, as in 3.1.0.
+                foreach ($resolvedInput in $resolvedInputs)
+                {
+                    if ($resolvedInput.InputObject -is [CompleterActions.CompleterRegistration] -and -not [string]::IsNullOrEmpty($resolvedInput.InputObject.Generator))
+                    {
+                        $resolvedInput.Trusted = $false
+                    }
+                }
             }
             elseif ($isLazy)
             {

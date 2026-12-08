@@ -4,7 +4,7 @@ Drafted: 2026-12-05, revised the same day after an independent review and the pl
 Base: main at `66a71e0` (3.1.0 stable, release commit `4079460`, tag v3.1.0; the only change since the tag is `docs/roadmap-4.0.md`)
 Roadmap: `docs/roadmap-4.0.md`, milestone 2, and decisions 2, 3, and 5, all locked. Milestone 3 and the parked `Import-CompleterSet -SkipHashCheck` are out of scope.
 Kind: behaviour spec. It states what the module does after 3.2.0 and how a reader can tell. It does not prescribe helpers, file splits, or commit order; the plan (`docs/roadmap-4.0/milestone-2-plan.md`) does.
-Status: accepted 2026-12-06. The owner answered every question of section 13 on that day, each as recommended, and sections 1 to 12 are written to those answers. The owner also chose to have the roadmap edits of section 10 made in the same commit as this spec.
+Status: accepted 2026-12-06; amended 2026-12-06 and 2026-12-07; the amendments were folded into the body on 2026-12-07, and section 14 records what changed. The owner answered every question of section 13 on 2026-12-06, each as recommended, and sections 1 to 12 are written to those answers and to the later rulings of section 14. The owner also chose to have the roadmap edits of section 10 made in the same commit as this spec.
 
 Owner decisions this spec carries:
 
@@ -14,8 +14,11 @@ Owner decisions this spec carries:
 - Generator-produced completers register in the trusted tier (decision 5).
 - A preview ships before stable (decision 2).
 - `AssemblyVersion` stays 3.0.0.0 for every 3.x release (`docs/roadmap-3.0/milestone-3-spec.md` line 84, confirmed by `milestone-1-spec.md` question 9).
+- `Measure-Completer`'s counts follow PowerShell 7.7 on every engine, and `DiscardedCount` reports the items 7.7 discards (2026-12-06 and 2026-12-07, section 14).
+- Where `Measure-Completer` can follow the engine, it does, the dash forms for a parameter target included (2026-12-07).
+- Generated text whose `break` or `continue` names a label no loop in that text defines is refused before it runs, and `$ErrorActionPreference` is `Stop` and read-only while the text runs (2026-12-07).
 
-Every claim about current behaviour cites the file it was read from, at `66a71e0`. Probes were taken on 2026-12-05 on the owner's machine (Windows 11 10.0.26300, PowerShell 7.7.0 from the Microsoft Store, not elevated, `pwsh -NoProfile`) against copies of the installed CompleterActions 3.1.0, whose `src` equals `66a71e0`'s: two research passes, an independent review whose probes this revision re-ran before changing a rule, and the runs of appendix A. Nothing was run on Linux or on 7.4 to 7.6; section 8 says what must hold there.
+Every claim about 3.1.0 behaviour cites the file it was read from, at `66a71e0`. Probes were taken on 2026-12-05 on the owner's machine (Windows 11 10.0.26300, PowerShell 7.7.0 from the Microsoft Store, not elevated, `pwsh -NoProfile`) against copies of the installed CompleterActions 3.1.0, whose `src` equals `66a71e0`'s: two research passes, an independent review whose probes this revision re-ran before changing a rule, and the runs of appendix A. Engine behaviour added on 2026-12-07 was probed on the installed 7.7.0 (appendix A, run 7). Section 8 says what CI has since proven on Linux and on 7.4 to 7.6.
 
 ## 1. Scope and non-goals
 
@@ -77,42 +80,54 @@ It calls the completer script block directly, not through `TabExpansion2`, becau
 
 ### 2.2 The command line
 
-- `-InputText` is the line, as typed. When omitted, each target gets `'<CommandName> '` (native) or `'<CommandName> -<ParameterName> '` (parameter): an empty word, the cursor at the end.
-- `-CursorPosition` defaults to the line's length. It needs `-InputText`: alone it fails the call before any target with `Failed to measure the completer. -CursorPosition needs -InputText, because the default line differs for each target.` A value past the end fails the call with `Test-CompleterRegistration`'s text: `CursorPosition <n> is past the end of InputText, which has <m> characters.`
+- `-InputText` is the line, as typed. When omitted, each target gets `'<CommandName> '` (native) or `'<CommandName> -<ParameterName> '` (parameter): an empty word, the cursor at the end. An empty `-InputText` is a parameter validation error, as on `Test-CompleterRegistration`.
+- `-CursorPosition` defaults to the line's length. It needs `-InputText`: alone it fails the call before any target with `Failed to measure the completer. -CursorPosition needs -InputText, because the default line differs for each target.` A value past the end fails the call with `Failed to measure the completer. CursorPosition <n> is past the end of InputText, which has <m> characters.`
 - One `-InputText` applies to every target of the call.
 
-The line becomes the arguments by these rules, checked against what the engine passes on 7.7.0 for every line of appendix A, run 2.
+The line becomes the arguments by these rules, checked against what the engine passes on 7.7.0 for every line of appendix A, runs 2 and 7.
 
 1. The line is parsed as PowerShell; parse errors do not stop the derivation, as they do not stop the engine.
-2. **The command** is the innermost command whose extent contains the cursor or, when none does, the last command that ends before the cursor with only spaces and tabs after it. Only that command is passed (`echo 1; probetool sub ab` passes `probetool sub ab`; `probetool sub | Out-Null` passes `probetool sub`). A cursor after `;`, after `|`, or in a comment finds no command.
-3. **The element** under the cursor is the argument element, other than the command name, that starts before the cursor and ends at or after it; inside an array literal (`probetool a,b`) it is the array item under the cursor. A cursor at the start of an element, or between elements, has no element.
-4. **The word**, by the element's kind:
+2. **The command** is the innermost command whose extent contains the cursor or that ends before the cursor with only spaces and tabs after it, so a command nested in a script block is found with the cursor after it (`probetool { probetool x }` at 24 passes `probetool x`). Only that command is passed (`echo 1; probetool sub ab` passes `probetool sub ab`; `probetool sub | Out-Null` passes `probetool sub`). A cursor after `;`, after `|`, or in a comment finds no command.
+3. **The element** under the cursor is the argument element, other than the command name, that starts before the cursor and ends at or after it; inside an array literal (`probetool a,b`) it is the array item under the cursor, and with the cursor in the argument of a parameter with an attached argument (`-x:val`) it is that argument. There is no element at the start of an element, between elements, after the comma of an array left open (`probetool a,`), or in the parameter part of `-Name:ab` or `-Name:`.
+4. **The word** is what the engine passes for the element:
    - no element: the empty word;
-   - a bare word, a quoted string without a variable, or a number: its text (`sub`, `'a b'`, `5`, `--opt=val`);
-   - a parameter token: its text (`-x`), or, with an attached argument and the cursor in the argument, the argument's text (`-x:val` gives `val`, `-Name:ab` gives `ab`);
-   - a quote opened and never closed: the text with the closing quote added (`"a b` gives `"a b"`, `'a b` gives `'a b'`).
+   - a bare word: its value, with escapes and quotes removed (`sub`, `--opt=val`, ``a` b`` gives `a b`, `a"b c"d` gives `ab cd`);
+   - a quoted string without a variable: its value between plain quotes of its kind, which also closes a quote left open (`'it''s'` gives `'it's'`, `"a b` gives `"a b"`, `'a b` gives `'a b'`);
+   - a number or a parameter token: as typed (`5`, `-x`).
 5. `$cursorPosition` is the offset in the whole line.
 6. A native completer gets `($wordToComplete, $commandAst, $cursorPosition)`.
-7. A parameter completer gets `($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameters)`, with the target's `CommandName` and `ParameterName`, which is what the engine passes for an alias, other casing, and an abbreviated parameter. `$fakeBoundParameters` holds each parameter the static binder (`StaticParameterBinder.BindCommand($commandAst, $true)`) binds whose argument evaluates without running code: a constant, `$true`, `$false`, `$null`, or an array of these, with that value; a bare switch as `$true`, and `-Switch:$true` or `-Switch:$false` as given. The engine also evaluates variables and arithmetic (`-Other $x` gave `xval`, `(1+1)` gave `2`); `Measure-Completer` leaves those parameters out, and its help says so.
+7. A parameter completer gets `($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameters)`, with the target's `CommandName` and `ParameterName`, which is what the engine passes for an alias, other casing, and an abbreviated parameter. `$fakeBoundParameters` holds each parameter the static binder (`StaticParameterBinder.BindCommand($commandAst, $true)`) binds whose argument evaluates without running code: a constant, `$true`, `$false`, `$null`, or an array of these, with that value; a bare switch as `$true`, and `-Switch:$true` or `-Switch:$false` as given. The engine also evaluates variables and arithmetic (`-Other $x` gave `xval`, `(1+1)` gave `2`); `Measure-Completer` leaves those parameters out, and its help says so. A line the static binder cannot bind (two parameters given no argument, or one positional argument given twice) gives an empty table, where the engine passes what it bound.
 
 The line is refused before any target is measured when it cannot be completed, with the prefix `Failed to measure the completer. `:
 
 - no command at the cursor: `The input text has no command at cursor position <n>.`
 - the cursor on the command name: `The cursor at position <n> is on the command name '<name>'. Place it in an argument.`
-- the cursor on a variable (`$x`), a splat (`@x`), a bare word with a variable (`a$x`), a parenthesised or subexpression, a script block, or a redirection target (`a > f`), where the engine calls no completer: `The cursor at position <n> is on '<text>', where PowerShell calls no argument completer.`
+- the cursor on a variable (`$x`), a splat (`@x`), a bare word with a variable (`a$x`), a parenthesised expression, a subexpression (`$(a)`), a hashtable (`@{a=1}`), a script block, a here-string, or a redirection target (`a > f`), where the engine calls no completer: `The cursor at position <n> is on '<text>', where PowerShell calls no argument completer.`
 - the cursor on a quoted string with a variable or subexpression (`"a$x"`): `The cursor at position <n> is on the expandable string '<text>', which PowerShell evaluates before it calls the completer. Give the evaluated text instead.` The engine passed `"axval"`; evaluating the string would run code.
 
-A target the line does not run is refused for that target only (section 2.6), before a Pending target is loaded. The line runs a native target when the command element is a word or quoted string whose value, file name, or file name without extension equals the target's `CommandName`, ignoring case (`probetool.exe`, `C:\x\probetool.exe`, `PROBETOOL`, and `probetool.cmd` ran the `probetool` completer); an alias of a native command does not (`pt` aliased to `probetool` did not). It runs a parameter target when the value equals the `CommandName`, ignoring case, or is an alias that resolves to it from the global scope. For a parameter target, a cursor on a parameter token (`Invoke-TestTool -Name`, `-Na`) is refused for that target, as the engine completes parameter names there: `The cursor at position <n> is on a parameter name, where PowerShell calls no argument completer.`
+A target the line does not run is refused for that target only (section 2.6), before a Pending target is loaded. The line runs a native target when the command element is a word or quoted string whose value, file name, or file name without extension equals the target's `CommandName`, ignoring case (`probetool.exe`, `C:\x\probetool.exe`, `PROBETOOL`, and `probetool.cmd` ran the `probetool` completer); an alias of a native command does not (`pt` aliased to `probetool` did not). It runs a parameter target when the value equals the `CommandName`, ignoring case, or is an alias that resolves to it from the global scope; a module-qualified name (`Microsoft.PowerShell.Management\Get-ChildItem`) does not, although the engine completes it.
 
-Two lines the engine does not complete are measured anyway, and the help says so: a line with a binding error (`-Name a -Name b`), and a cursor in another parameter's argument (`-Other x` for the `-Name` target). Which parameter the cursor sits on is not checked; the default line puts it in the target's own argument.
+For a parameter target, three more lines are refused for that target only, each as the engine calls no completer there (appendix A, run 7):
+
+- **A parameter name.** The element is a parameter token (`Invoke-TestTool -Name`, `-Na`, `--`) or a bare lone `-` that is an element of the command (`Invoke-TestTool -`): `The cursor at position <n> is on a parameter name, where PowerShell calls no argument completer.` The exception is `--` written as the argument of the target's own parameter, directly after it (`-Name --`) or attached to it (`-Name:--`): the engine calls the completer there with the word `--`, and so does `Measure-Completer`. `--` after another parameter (`-Other --`) stays refused.
+- **A lone dash written as a string.** The element's value is exactly `-` but it is not a bare `-` element of the command: quoted (`"-"`, `'-'`), escaped (`` `- ``), or attached (`-Name:-`, `-Name:"-"`): `The cursor at position <n> is on '<text>', a lone dash, where PowerShell calls no argument completer.` A string of more than one dash (`"--"`, `---`) or with other characters (`"-x"`) is a word.
+- **After the end of parameters.** The element comes after a `--` token of the command (`Invoke-TestTool -- -Name`, `-- a`, `-Name -- b`): `The cursor at position <n> is after '--', where PowerShell calls no argument completer.` With no element under the cursor (the empty word) the line is not refused: `-Name -- ` is completed by the engine with the empty word, and so is it here.
+
+Lines the engine does not complete that are measured anyway, as the help says: a line with a binding error (`-Name a -Name b`); a cursor in another parameter's argument, or in its parameter part (`-Other x` or `-Flag:` for the `-Name` target); the empty word after a `--` that is not the target parameter's argument (`Invoke-TestTool -- `); for a native target, a word after `--` (`probetool -- -x`) and a static member (`probetool [int]::MaxValue`, where the engine completes the member); and, around a parse error at the cursor (a comma with nothing before it, a parenthesis left open), a line the engine does not complete can be measured and one it completes can be refused. Which parameter the cursor sits on is not checked; the default line puts it in the target's own argument.
 
 ### 2.3 The call
 
 - The completer is the script block in the target's live runtime entry, read when the target is measured, never one carried on a piped record.
 - **Error preference** (question 3). The completer runs with `$ErrorActionPreference` `Continue` whatever the caller's preference, local or global, so a non-terminating error stays non-terminating and goes on the record. This differs from the engine under a global `Stop`, which returns no matches from such a completer (`{ Write-Error 'x'; 'after' }` gave the directory's file names, run 6); the help says so. `-ErrorAction` on `Measure-Completer` applies to its own errors only.
-- **Results.** The output is taken as one collection, not unrolled, as `Test-CompleterRegistration`'s observer takes it (line 233). `ResultCount` is the number of items that are not `$null`, an item that is itself a collection counting once: the number of matches the engine makes of it (`'aa'`, a `CompletionResult`, `5`, `$null` give 3; `,@('n1', 'n2')` gives 1).
-- **A terminating error** ends the call: `Error` holds its innermost exception's message and `ResultCount` is 0, as the completer contributed no match (at the prompt a native command then falls back to file names). Nothing is written to the caller's error stream.
+- **Results.** The output is taken as one collection, not unrolled, as `Test-CompleterRegistration`'s observer takes it (line 233), and each item is counted once, an item that is itself a collection included. The counts follow PowerShell 7.7 on every engine; they do not imitate an older engine's failure (section 14).
+  - `DiscardedCount` is the number of items PowerShell 7.7 discards: `$null`; when the output is a single item, an item whose base object is the empty string, whatever its text; an item that is not a `CompletionResult` and whose text (`PSObject.ToString()`) is empty, such as `''` or an empty array; and an item whose text cannot be taken because `ToString()` throws. PowerShell 7.7 and 7.4 to 7.6 alike throw on that last item and fail the completion (`TabExpansion2` throws; innermost exception the one `ToString()` raised), so it is never a match.
+  - `ResultCount` is every other item: the number of items PowerShell 7.7 turns into matches (`'aa'`, a `CompletionResult`, `5`, `$null` give 3 and 1; `,@('n1', 'n2')` gives 1 and 0).
+  - A `DiscardedCount` above 0 means the completer writes items PowerShell 7.7 ignores and 7.4 to 7.6 fail on: those engines throw for a `$null` item (`NullReferenceException`) and for an empty item (`ArgumentNullException`), so pressing Tab offers nothing from that completer. A single item whose base object is `''` but whose text is not empty is the one case 7.4 to 7.6 complete: they make a match of its text, which 7.7 discards; the counts follow 7.7.
+  - On PowerShell 7.7, when every item is discarded, the prompt falls back as it does for a completer that writes nothing (for a native command, to file names), except when the output is a single `$null` or a single item whose base object is `''`, which 7.7 takes as completed with no results (appendix A, run 7).
+  - Counting adds no warning, no error, and nothing to `ErrorCount` or `Error`.
+- **A terminating error** ends the call: `Error` holds the message of its innermost exception, or, for an error a `Stop` preference made terminating (`Write-Error 'x' -ErrorAction Stop`), the message of the error it stopped on, without PowerShell's "The running command stopped because ..." wrapper. `ResultCount` and `DiscardedCount` are 0, as the completer contributed no match (at the prompt a native command then falls back to file names). A `break` or `continue` that leaves the completer ends the call the same way, with no output and an empty `Error`.
 - **Non-terminating errors** are not written to the caller's error stream. `ErrorCount` counts them, and `-Verbose` writes each as `'<RuntimeKey>' wrote an error: <message>`.
+- **`$Error`.** The errors the completer raises, and those raised while an item's text is taken, are added to `$Error`, and `Measure-Completer` leaves them there (a completer that throws adds two entries, where `TabExpansion2` adds one). The caller's error stream and `-ErrorVariable` get none of them.
 - Host, warning, information, and verbose output from the completer reach their streams, as at the prompt.
 - **Timing.** `ElapsedMilliseconds`, a `double` from a high-resolution `Stopwatch`, runs from the start of the call to the end of its output. Each target is called once, compilation included (a trivial completer: about 19 ms first, 0.12 ms after, research run), as the first tab press pays it.
 - A completer that blocks, for example on `Read-Host`, blocks the command as it blocks the prompt, and Ctrl+C stops both (not verified interactively).
@@ -139,7 +154,7 @@ PowerShell's native fallback completer (7.6 and later) is listed by `Get-Complet
 - `LoadMilliseconds` runs from the start of the load until the load ends; it excludes the call.
 - When the target is then Active, it is called as in section 2.3, and `ElapsedMilliseconds` is that call alone.
 - When the load fails, the target becomes Failed with its `LoadError`, as at the prompt, and nothing is called: `State` Pending, `LoadMilliseconds`, `Error` the new `LoadError`, no `ElapsedMilliseconds` or `ResultCount`.
-- When the load ends with the target neither Active from this load nor Failed (a trusted script that registered or removed its own target, which the stub leaves as it is, lines 166 to 181), nothing is called: `Error` `The load did not activate the target; it is now <state>.`
+- When the load ends with the target neither Active from this load nor Failed (a trusted script that registered or removed its own target, which the stub leaves as it is, lines 166 to 181), nothing is called: `Error` `The load did not activate the target; it is now <state>.`, where `<state>` is the managed record's state, `Discovered` when only a runtime entry is left, or `unregistered` when nothing is.
 - A sibling measured later in the same call is Active by then and reported so.
 
 ### 2.5 The record
@@ -157,11 +172,12 @@ PowerShell's native fallback completer (7.6 and later) is listed by `Get-Complet
 | `WordToComplete` | string | the word passed |
 | `LoadMilliseconds` | `double?` | Pending only |
 | `ElapsedMilliseconds` | `double?` | `$null` when not called |
-| `ResultCount` | `int?` | `$null` when not called |
-| `ErrorCount` | int | non-terminating errors written |
+| `ResultCount` | `int?` | section 2.3; `$null` when not called |
+| `DiscardedCount` | `int?` | section 2.3; `$null` exactly when `ResultCount` is |
+| `ErrorCount` | int | non-terminating errors written; 0 when not called |
 | `Error` | string | the terminating error, the load error, or the not-called reason |
 
-The matches are not on the record (question 17); `Test-CompleterRegistration -TargetOnly` shows them. The format file gains a table view with the columns `Command`, `Parameter`, `State`, `Load (ms)`, `Elapsed (ms)`, `Results`, and `Error`, times to two decimal places and blank when `$null`. `[OutputType('CompleterActions.CompleterMeasurement')]`. Each record is written as soon as its target is measured, before the next target is called.
+The matches are not on the record (question 17); `Test-CompleterRegistration -TargetOnly` shows them. The format file gains a table view with the columns `Command`, `Parameter`, `State`, `Load (ms)`, `Elapsed (ms)`, `Results`, `Discarded`, and `Error`; times show two decimal places in the current culture (`12.35` under en-US, `12,35` under de-DE), and a `$null` value is blank. `[OutputType('CompleterActions.CompleterMeasurement')]`. Each record is written as soon as its target is measured, before the next target is called.
 
 ### 2.6 Errors per target
 
@@ -169,9 +185,9 @@ Non-terminating errors, one per target, in `Reset-Completer`'s style (`Reset-Com
 
 - no registration (question 22): `No completer registration was found for the requested target.` (`Reset-Completer`'s text);
 - a line that does not run the target: `The input text runs '<name>', not '<CommandName>'.`;
-- the parameter-name and native-fallback refusals of sections 2.2 and 2.4.
+- the parameter-target and native-fallback refusals of sections 2.2 and 2.4.
 
-An input object that does not resolve gives one with `Failed to measure the completer. ` and the resolver's message, target object the input object, as `Reset-Completer.ps1` line 153 writes it. A `-CommandName` that selects nothing in the `Command` set gives one: `Failed to measure the completer. No completer registration was found for the command '<name>'.` Whatever a completer does goes on its record, never in these errors. Verbose, per target: `Measured '<RuntimeKey>': <State>, load <n> ms, call <n> ms, <n> results.`, leaving out the parts that do not apply.
+An input object that does not resolve gives one on the error stream with `Failed to measure the completer. ` and the resolver's message, target object the input object, as `Reset-Completer.ps1` line 153 writes it; as for `Reset-Completer`, `-ErrorVariable` also collects the shared resolver's inner errors. A `-CommandName` that selects nothing in the `Command` set gives one, target object the name: `Failed to measure the completer. No completer registration was found for the command '<name>'.` Whatever a completer does goes on its record, never in these errors. Verbose, per target: `Measured '<RuntimeKey>': <State>, load <n> ms, call <n> ms, <n> results.`, leaving out the parts that do not apply.
 
 No `SupportsShouldProcess` (question 20). The help says measuring a Pending target loads it, as `Test-CompleterRegistration`'s help does.
 
@@ -181,9 +197,9 @@ No `SupportsShouldProcess` (question 20). The help says measuring a Pending targ
 Register-Completer -CommandName <string[]> -FromGenerator <string> [-Force] [-PassThru] [-WhatIf] [-Confirm]
 ```
 
-A new set, `Generator`. `-CommandName` is mandatory there and not bound from the pipeline (question 5). `-FromGenerator` is a non-empty `[string]`. None of `-Native`, `-ParameterName`, `-ScriptBlock`, `-Path`, `-LiteralPath`, `-Lazy`, `-Trusted`, or `-InputObject` combines with it. `CommandParameter` stays the default.
+A new set, `Generator`. `-CommandName` is mandatory there and not bound from the pipeline (question 5). `-FromGenerator` is a `[string]`; an empty string binds and is refused by section 3.1's rule. None of `-Native`, `-ParameterName`, `-ScriptBlock`, `-Path`, `-LiteralPath`, `-Lazy`, `-Trusted`, or `-InputObject` combines with it. `CommandParameter` stays the default.
 
-The command splits the string (3.1), resolves the program (3.2), asks `ShouldProcess` (3.8), runs it (3.2), checks the printed text (3.3), runs the text in a capture scope (3.4), selects the targets (3.5), and registers all of them or none (3.7). Every failure is terminating and prefixed `Failed to register completers from the generator '<FromGenerator>'. `. On a failure the module itself writes no registration; what the generated text did while it ran is section 3.7's and 3.10's subject.
+The command splits the string (3.1), resolves the program (3.2), asks `ShouldProcess` (3.8), runs it (3.2), checks the printed text (3.3), runs the text in a capture scope (3.4), selects the targets (3.5), and registers all of them or none (3.7). Every failure is terminating and prefixed `Failed to register completers from the generator '<FromGenerator>'. `. On a failure the module itself writes no registration; what the generated text did while it ran is section 3.7's and 3.10's subject. The one way out of the command that is neither a result nor an error is a labeled `break` or `continue` in text the generated script runs through `Invoke-Expression`, which section 3.3 cannot see (section 3.10).
 
 `'<path> <arguments>'` in the messages below is the resolved program path and the arguments, joined with single spaces as given, unquoted, as the help probe's messages show them.
 
@@ -204,7 +220,7 @@ The string is parsed as PowerShell and must be one command of literal elements (
 - An element is a bare word or quoted string with no variable or subexpression, which passes its value; a number, which passes its text; or a parameter token without an attached argument, which passes its text. The first element is the program.
 - A leading `&` is allowed, because a quoted program path is otherwise a parse error (`"C:\Program Files\x.exe" completion`).
 - Arguments are passed literally: `~` and wildcards are not expanded, and a relative path in an argument resolves against the program's working directory, the temporary directory (section 3.2), not the caller's.
-- Anything else is refused with `The generator must be one program followed by literal arguments, such as 'rustup completions powershell'. ` and the reason, naming the text: an empty string, a parse error, more than one statement, a pipeline, a redirection, the dot operator, a trailing `&`, the stop-parsing token `--%`, a variable, subexpression, expandable string, array, or attached argument (`rustup $env:X`, `tool "a$x"`, `tool @(1)`, `tool -s:powershell`).
+- Anything else is refused with `The generator must be one program followed by literal arguments, such as 'rustup completions powershell'. ` and the reason, naming the text: `The string is empty.`; `'<g>' does not parse: <message>`; `'<g>' holds more than one statement.`; `'<g>' is not a command.` (no statement, an assignment, a pipeline chain, a quoted string alone, a `using`, `param`, `trap`, or named block); `'<g>' is a pipeline.`; `'<g>' ends with &, which would run it as a background job.`; `'<g>' uses the dot operator.`; `'<redirection>' is a redirection.`; `'--%' is the stop-parsing token.`; `'<element>' is a variable.`, `... a subexpression.`, `... an expandable string.`, `... an array.`, `... a parameter with an attached argument.`, or `... is not a literal.`; `The program name in '<g>' is empty.`
 - Arguments go through `ProcessStartInfo.ArgumentList`, one each, with no shell.
 
 ### 3.2 Running the generator
@@ -229,7 +245,7 @@ Unlike the probe, which ignores the exit code and uses whatever text came back, 
 | Standard output blank | `'<path> <arguments>' wrote no script to standard output.` |
 
 - Why: `rustup completions` exits 1 with 4,445 bytes of help on standard output, and `cargo-binstall completions powershell` exits 76 with an error line that parses as PowerShell; `bun completions` exits 0 with nothing on standard output; `uv` prints 761,898 bytes, 73 percent of the cap. Output over the cap is never cut; exactly 1048576 bytes is within it.
-- Standard error is never the script. When the run fails on the exit code or blank output and standard error is not blank, the message gains ` It wrote: ` and its first three non-blank lines, joined with ` / ` and cut to 500 characters. When the run succeeds with standard error not blank, one warning gives the same excerpt, `'<path> <arguments>' wrote to standard error: <lines>`, and registration goes on. No generator surveyed wrote to it on success.
+- Standard error is never the script. When the run fails on the exit code or blank output and standard error is not blank, the message gains ` It wrote: ` and its first three non-blank lines, each trimmed, joined with ` / `, and cut to 500 characters, or to 499 when the 500th would split a surrogate pair. When the run succeeds with standard error not blank, one warning gives the same excerpt, `'<path> <arguments>' wrote to standard error: <lines>`, and registration goes on. No generator surveyed wrote to it on success.
 - Verbose: the probe's `Resolved '<name>' to the application '<path>'.`, then `Ran '<path> <arguments>': exit <n>, <n> bytes, <n> ms.`
 
 ### 3.3 Checking the printed text
@@ -239,15 +255,20 @@ Before any of it runs, the text is parsed and refused (question 10) when it:
 1. has parse errors: `The output of the generator is not a PowerShell script: <n> parse errors, the first at line <l>, column <c>: <message>` (`gh completion -s bash` gives 189);
 2. defines a function or filter named `TabExpansion` or `TabExpansion2`, scope-qualified or not: `The output of the generator defines the function '<name>', which would replace PowerShell's completion entry point.` (`pip completion --powershell` does);
 3. defines a function or filter with `global:`: `The output of the generator defines the global function '<name>'.`;
-4. calls neither `Register-ArgumentCompleter` nor `Invoke-Expression` (or `iex`), by those unqualified names: `The output of the generator calls neither Register-ArgumentCompleter nor Invoke-Expression, so it registers no completer.` This stops non-PowerShell text that parses from running.
+4. calls neither `Register-ArgumentCompleter` nor `Invoke-Expression` (or `iex`), by those unqualified names: `The output of the generator calls neither Register-ArgumentCompleter nor Invoke-Expression, so it registers no completer.` This stops non-PowerShell text that parses from running;
+5. holds a `break` or `continue` with a label that no loop or `switch` enclosing it in the text defines, or with a label that is not a literal name (`break $label`): `The output of the generator contains '<statement>', whose label no enclosing loop in the text defines, so it would end a loop outside the script.` Such a statement would leave the capture, or the completer at a later tab press, and end or skip a loop of the caller without an error (2026-12-07, section 14). `:outer foreach ($x in 1, 2) { break outer }` passes.
 
-`Invoke-Expression` is admitted (question 11) because `just` prints a three-line script that runs `just` again and pipes the real script to it. The checks see only the text the generator printed: text that a generated script passes to `Invoke-Expression` is not checked, capped, or bounded (section 3.10).
+The checks run in this order and stop at the first refusal. Definitions and calls are found anywhere in the text, nested ones included, and a class's methods are not functions. In items 2 and 3, `<name>` is the function's name without its scope qualifier (`function script:TabExpansion2` gives `TabExpansion2`). Item 1 reads `1 parse errors` for one error.
+
+An unlabeled `break` or `continue` outside any loop of the text, or `exit`, ends the text where it stands, as if it had reached its end: what it registered before is registered, and the call goes on.
+
+`Invoke-Expression` is admitted (question 11) because `just` prints a three-line script that runs `just` again and pipes the real script to it. The checks see only the text the generator printed: text that a generated script passes to `Invoke-Expression` is not checked, capped, or bounded, item 5 included (section 3.10).
 
 The strict grammar is never applied (decision 5). Of 13 outputs run through it (appendix A, run 3's registering ones except `uvx`, plus `pip`), 7 pass (the clap scripts) and 6 do not (`gh`, `kubectl`, `docker`, `aimem`, `just`, `pip`).
 
 ### 3.4 Capture
 
-The text runs once, as one script block so `using namespace` covers all of it, dot-sourced in a new capture module, with `$ErrorActionPreference` `Stop` while it runs. Any error, terminating or not, fails the call (question 12): `The script the generator printed failed: <message>`. The capture module is not imported anywhere, as for `Import-CompleterScript` today (`src/Private/Import-CompleterScriptDefinition.ps1` lines 50 and 98), so the functions and variables the text defines in the ordinary way stay in it.
+The text runs once, as one script block so `using namespace` covers all of it, dot-sourced in a new capture module. While it runs, `$ErrorActionPreference` in the capture module is `Stop` and read-only, so the text cannot turn the preference off and hide its errors: an assignment to it at the text's top level, even to `Stop`, fails the call with `The script the generator printed failed: Cannot overwrite variable ErrorActionPreference because it is read-only or constant.` (2026-12-07). Any error, terminating or not, fails the call (question 12): `The script the generator printed failed: <message>`, where `<message>` is the error the text met, without PowerShell's "The running command stopped because ..." wrapper. The capture module is not imported anywhere, as for `Import-CompleterScript` today (`src/Private/Import-CompleterScriptDefinition.ps1` lines 50 and 98), so the functions and variables the text defines in the ordinary way stay in it.
 
 **The recorder.** In the capture module `Register-ArgumentCompleter` is a function that records each call. It declares the real cmdlet's three sets on every engine, with `-ParameterName` as `[string[]]`, wider than the cmdlet's `[string]`, so a trusted script that passes an array keeps importing one record per name (`tests/CompleterImporter.Tests.ps1` line 548):
 
@@ -268,11 +289,11 @@ Register-ArgumentCompleter -ScriptBlock <scriptblock> [-NativeFallback]
 | --- | --- |
 | `Set-PSReadLineKeyHandler`, `Remove-PSReadLineKeyHandler`, `Set-PSReadLineOption` | PSReadLine neutrality; the typer script binds Tab to `MenuComplete` |
 | `Import-Module` | it can reach outside the capture scope (`-Global`); the typer script uses it only for PSReadLine, and a module a completer needs at tab time autoloads |
-| `Set-Alias`, `New-Alias` with `-Scope Global` | a global alias can shadow any command; with no scope, or `Local`, `Script`, or `Private`, they run in the capture module; a numeric scope is passed to the real cmdlet unchanged (section 3.10) |
+| `Set-Alias`, `New-Alias` with `-Scope Global` | a global alias can shadow any command. With no scope, `Local`, or `Script` they create the alias in the capture module, where the completer finds it; with `Private`, in the text's top-level scope, where the text sees it and the completer at tab time does not, as the cmdlet behaves at that level; a numeric scope counts from where the text stands, as it would for the cmdlet, so `-Scope 1` from the text's top level is the global scope (section 3.10) |
 
-Warning: `The script the generator '<FromGenerator>' printed called <Command>, which CompleterActions did not run: a generated script may not change PSReadLine, import modules, or define global aliases.`
+Warning, one per distinct command, in the order first called, also when the text then fails: `The script the generator '<FromGenerator>' printed called <Command>, which CompleterActions did not run: a generated script may not change PSReadLine, import modules, or define global aliases.`
 
-**After the text runs,** before the call returns, the `Stop` preference, the recorder, the neutralising functions, and the capture's own state are removed from the capture module. What remains there is what the text defined. At each tab press the captured completer therefore runs under the session's preference, and a command it calls, `Set-PSReadLineOption` or `Register-ArgumentCompleter` included, is the real one, as for the same script pasted into the session. Shown in run 6: a captured completer that writes a non-terminating error and then a match returned the match.
+**After the text runs,** before the call returns, the `Stop` preference, the recorder, the neutralising functions, and the capture's own state are removed from the capture module. What remains there is what the text defined, a function it defined under one of those names included. At each tab press the captured completer therefore runs under the session's preference, and a command it calls, `Set-PSReadLineOption` or `Register-ArgumentCompleter` included, is the real one, as for the same script pasted into the session. Shown in run 6: a captured completer that writes a non-terminating error and then a match returned the match.
 
 On the saved outputs (appendix A, run 3) these rules captured one native target from each of the 13 that register, with the same matches as the pasted script for cobra, the key handlers unchanged for typer, and no global function or alias added, in 18 to 66 ms.
 
@@ -280,7 +301,7 @@ Nothing captured: `The script the generator printed registered no completer.`
 
 ### 3.5 Targets
 
-`-CommandName` names the native targets to register; the script's other registrations are not registered. A name given twice is registered once, and each record carries the name as `-CommandName` gives it, as the other forms do.
+`-CommandName` names the native targets to register; the script's other registrations are not registered. A name given twice is registered once, and each record carries the name as `-CommandName` gives it, as the other forms do. When the script registers the same native name more than once, the last block is used, as the engine keeps the last registration.
 
 - A name the script does not register natively fails the call: `The script the generator printed does not register a native completer for '<name>'. It registers: <list>.`, listing native keys as `'<key>'`, then others as `'<command>' / '<parameter>' (parameter)`, `'<parameter>' (every command)`, or `(native fallback)`. This mirrors the lazy form (`src/Public/Register-Completer.ps1` lines 335 to 342).
 - Each registration not named gives the verbose line `The generator '<FromGenerator>' also registers <item>, which -CommandName does not name, so it was not registered.`
@@ -305,7 +326,7 @@ Every generator surveyed registers one bare name equal to the tool's, natively, 
 
 **All or none** (question 8). Every selected target is checked against the current state with the module's replacement rules before anything is written; any problem fails the call with the first problem's existing text (`A module-managed completer registration already exists for '<key>'. Use -Force to replace it.` or the runtime one, `src/Private/Resolve-CompleterRegistrationConflict.ps1` lines 197 and 203). The targets are then written as one batch, and a failed write restores every target of the call, as `Import-CompleterSet` writes a set (`src/Private/Add-CompleterRegistration.ps1`). Today `Register-Completer` writes one target at a time (`Register-Completer.ps1` lines 394 to 415), so a two-name call can leave the first registered when the second fails (research run). This changes for `-FromGenerator` only.
 
-**A failed capture is not undone,** with one exception (question 14): process environment variables that the text set or removed before it failed are put back as they were before it ran. `just`'s first stage sets `JUST_COMPLETE` and removes it on its last line; if the second stage fails, a leftover value would make every later `just` in the session print its completion script. Anything else the text did stays (section 3.10).
+**A failed capture is not undone,** with one exception (question 14): when the capture fails, because the text failed, registered no completer, or was left by a labeled `break` or `continue` (section 3.10), the process environment variables the text set or removed are put back as they were before it ran. A call that fails later, at target selection, a conflict, or the write, does not restore them. `just`'s first stage sets `JUST_COMPLETE` and removes it on its last line; if the second stage fails, a leftover value would make every later `just` in the session print its completion script. Anything else the text did stays (section 3.10).
 
 **The same generator again** (question 13). A target whose live managed record carries the same `Generator` and a block with the same text, both compared ordinally, is left as it is, and `-PassThru` returns it; the generator still runs, since its output is what is compared. A profile dot-sourced twice does not fail. This is a new rule: today a same-text block from another module needs `-Force` unless both are imported records of one script or share a module (`Resolve-CompleterRegistrationConflict.ps1` lines 181 to 192), and each capture is a new module. A change in a helper alone is not seen; `-Force` registers it.
 
@@ -319,7 +340,7 @@ Every generator surveyed registers one bare name equal to the tool's, natively, 
 
 ### 3.9 Output and messages
 
-`-PassThru` writes each selected target's record in `-CommandName` order. Verbose, after section 3.2's lines: `Captured <n> registrations from the output of '<FromGenerator>': <keys>.`, the not-named lines, then per target `Registered '<key>' from the generator '<FromGenerator>'.` or `'<key>' is already registered from the generator '<FromGenerator>'.`
+`-PassThru` writes each selected target's record in `-CommandName` order. Verbose, after section 3.2's lines: `Captured <n> registrations from the output of '<FromGenerator>': <keys>.`, where `<keys>` lists the registrations in section 3.5's item format and order and `<n>` counts one per name and per command and parameter pair; the not-named lines; then per target `Registered '<key>' from the generator '<FromGenerator>'.` or `'<key>' is already registered from the generator '<FromGenerator>'.`
 
 ### 3.10 Trust
 
@@ -331,7 +352,8 @@ The help and `about_Import_Completers` say this plainly:
   - a module-qualified call, such as `PSReadLine\Set-PSReadLineOption`, or `Microsoft.PowerShell.Core\Register-ArgumentCompleter`, which writes the live completer table during capture and leaves the entry there even when the call then fails;
   - a call through `& (Get-Command ... -CommandType Cmdlet)`, a .NET call such as `[Microsoft.PowerShell.PSConsoleReadLine]::SetKeyHandler`, or the function and variable drives (`Set-Item Function:global:x`);
   - a `$global:` assignment, `Set-Variable -Scope Global`, and `Set-Alias` or `New-Alias` with a numeric scope (`-Scope 1` from the text's top level is the global scope);
-  - any text the generated script runs through `Invoke-Expression`, which skips every check of section 3.3, and any program it starts, which is found by ordinary command lookup and runs without the cap, the deadline, or closed standard input (`just`'s second stage is such text);
+  - any text the generated script runs through `Invoke-Expression`, which skips every check of section 3.3, and any program it starts, which is found by ordinary command lookup and runs without the cap, the deadline, or closed standard input (`just`'s second stage is such text); a labeled `break` or `continue` in that text that names a loop of the caller leaves `Register-Completer` with no error and no output and registers nothing (`break` ends the caller's loop, `continue` skips the rest of its pass);
+  - a full program path that holds `[`, `]`, or a backtick, which the shared resolver reports as not found, as the help probe does; and a NUL character in an argument, which the program receives cut at the NUL, without an error;
   - files, the registry, the network, processes, and environment variables (apart from the restore of section 3.7);
   - whatever the completer does at each tab press later: the cobra completers run the tool through `Invoke-Expression` on every press, and `just`'s embeds the absolute path of `just.exe`.
 - Constrained language mode is not verified: what the text and the capture do in a constrained session was not run.
@@ -345,11 +367,11 @@ The help and `about_Import_Completers` say this plainly:
 | `Test-CompleterRegistration` | tests it (research run: `rustup to` gives `toolchain`) |
 | `Measure-Completer` | measures it as Active |
 | `Register-Completer`, other sets with `-Force` | replace it like any managed record; the new record's `Generator` is empty |
-| `Register-Completer -InputObject`, given a generator record | builds a record from its script block, as for any record: `Generator` empty, `Trusted` `$false`, as 3.1.0 does today (`Register-Completer.ps1` lines 382 to 388) |
+| `Register-Completer -InputObject`, given a generator record | over its own live record without `-Force`, a no-op that keeps the record, as for any same block; otherwise builds a record from its script block with `Generator` empty and `Trusted` `$false`. 3.1.0 carries a piped record's `Trusted` (`Resolve-CompleterInputObject.ps1` lines 193 to 197), so the module drops it for a piped `CompleterRegistration` with a non-empty `Generator` only; every other input keeps its 3.1.0 behaviour |
 | `Reset-Completer` | refuses it (question 6) |
 | `Export-CompleterSet` | leaves it out (question 7) |
 
-**Reset-Completer.** With no `ScriptPath`, a generator record meets the script-block text today (`Reset-Completer.ps1` line 225). After 3.2.0 the reason is `The completer registration '<key>' was registered from the generator '<Generator>', so there is no script to reload. Run Register-Completer -CommandName <names> -FromGenerator '<Generator>' -Force to run the generator again.`, in the same non-terminating `CompleterResetFailed` error. `<names>` is every managed target whose `Generator` equals this one, joined with `, `, and each single quote inside `<Generator>` is doubled, so the line runs as written for the `&` form too.
+**Reset-Completer.** With no `ScriptPath`, a generator record meets the script-block text today (`Reset-Completer.ps1` line 225). After 3.2.0 the reason is `The completer registration '<key>' was registered from the generator '<Generator>', so there is no script to reload. Run Register-Completer -CommandName <names> -FromGenerator '<Generator>' -Force to run the generator again.`, in the same non-terminating `CompleterResetFailed` error. `<names>` is every managed target whose `Generator` equals this one, joined with `, `, unquoted, so a name that needs quoting does not run as printed. In the `-FromGenerator` argument only, each single quote of the generator, typographic ones included, is doubled, so the line runs as written for the `&` form too; the first `'<Generator>'` shows it as given. A Stale generator record gets this text too, not the generic stale text; a Stale or Failed record whose runtime entry was replaced outside the module still gets the existing `-AllowUnmanaged` text first.
 
 **Export-CompleterSet.** Without input it selects only records with a `ScriptPath` (`src/Public/Export-CompleterSet.ps1` line 189), so a generator record is already out; after 3.2.0 each gives a warning, `The completer '<key>' was registered from the generator '<Generator>' and has no script file, so it is not in the set.` Script-block records stay silently out. A piped generator record fails as a script-block record does today (line 246), with `The completer '<key>' was registered from the generator '<Generator>'. A completer set holds script files; save the generator's output to a file and register that file to put it in a set.`
 
@@ -372,6 +394,7 @@ The neutralised commands, the `Stop` preference, and the clean-up of section 3.4
   - new `Measure-Completer.md`: the sets, section 2.2's rules and its differences from the engine, the error-preference difference, the states, the Pending load, and three examples (`-CommandName git | Sort-Object ElapsedMilliseconds -Descending`, `Get-Completer -State Pending | Measure-Completer`, and `-InputText` with `-CursorPosition` on a parameter target, showing that the word is whatever the cursor sits on);
   - `Register-Completer.md`: the `Generator` syntax block, `-FromGenerator`, the set added to `-CommandName`, `-Force`, and `-PassThru`, the `.cmd` non-goal, section 3.10, and examples for `rustup` and `gh`;
   - `Reset-Completer.md`, `Export-CompleterSet.md`: section 4's sentences; `Get-Completer.md`: `Generator`; `Import-CompleterScript.md`: section 5; `CompleterActions.md`: the thirteenth command.
+  - The 2026-12-07 rulings reach the help as well: in `Measure-Completer`'s page, comment help, and about section, the two counts as section 2.3 states them (the item whose text cannot be taken, the single `''` item, and the 7.7 fallback), the `$Error` sentence, and the three dash rules of section 2.2; in `Register-Completer`'s `-FromGenerator` help and about step 6, the read-only preference, item 5 of section 3.3, and what an unlabeled `break`, `continue`, or `exit` does.
 - **`about_Import_Completers`**: `REGISTERING A TOOL'S OWN COMPLETION SCRIPT` after `CHOOSING A TIER`, with section 3 in short and 3.10 in full; `MEASURING A COMPLETER WITH MEASURE-COMPLETER` after `VERIFYING REGISTRATIONS WITH TEST-COMPLETERREGISTRATION`, saying when to use which; the cobra form in `THE TRUSTED TIER`.
 - **`about_Completer_Sets`**: `THE PSREADLINE NEUTRALITY PROMISE` (lines 393 to 401) gains a sentence for each feature, the second saying that the promise covers the module's own code and that section 3.10's limits apply to a generated script; and the topic says generator records are not exported.
 - **`README.md`**: the command table and the `src\Public` list. **`CHANGELOG.md`**: Added for the two features and `Generator`; Changed for section 1's two trusted-tier changes and section 4's messages. **`.github/copilot-instructions.md`** lines 6 and 8: thirteen commands, with `Measure-Completer` listed.
@@ -389,22 +412,18 @@ The gate is `LazyNoHash`'s `RatioToBaseline` at 1.05 or lower; a run above it is
 
 ## 8. Linux and the older engines
 
-The CI runs Windows and Ubuntu on 7.4, 7.5, 7.6, and preview. Everything here was run on Windows with 7.7.0. On every leg the Pester checks of section 12 must hold, in particular: check 4, which compares section 2.2's derivation with `TabExpansion2` and so proves it on each engine; and the capture checks, whose generators are `pwsh` scripts run by the suite's own `pwsh` in the `&` form, since `$PSHOME` holds a space on the Windows runners. The Windows-only resolution rules keep their existing platform split.
+The CI runs Windows and Ubuntu on 7.4, 7.5, 7.6, and preview. All eight legs are green on the implementing branch, on pwsh 7.4.22, 7.5.13, 7.6.10, and 7.7.0-rc.1, so the Pester checks of section 12 hold on each, in particular check 4, which compares section 2.2's derivation with `TabExpansion2` on each engine, and the capture checks, whose generators are `pwsh` scripts run by the suite's own `pwsh` in the `&` form. The runners' `pwsh` path holds no space (`D:\a\_temp\pwsh` on Windows), so a dedicated test runs `pwsh` through a link named `p s` to cover a program path with a space. The Windows-only resolution rules keep their existing platform split. Proven there, among the items this section listed as unverified: the cobra form without `-Native` is stored as native (check 22), the recorder's `-NativeFallback` handling and the fallback key (checks 7 and 22), the engine's `$fakeBoundParameters` and error-preference behaviour (checks 5 and 9), a bare-name completer answering `name.exe`, a full path, and other casing (check 4), and the counting rules of section 2.3 against 7.4 to 7.6 (check 10).
 
-Not verified:
+Still not proven, each a run only the owner can make:
 
-| Item | Verified by |
+| Item | Proven by |
 | --- | --- |
-| The cobra form without `-Native` is stored as native on 7.4 to 7.6 | check 22 on those legs |
-| `-NativeFallback` exists on 7.4 and 7.5; the recorder declares it and section 5 refuses it on every engine either way | `Get-Command Register-ArgumentCompleter -Syntax` there |
-| The native fallback key on 7.6 | check 7 on that leg |
-| The engine's `$fakeBoundParameters` and error-preference behaviour on the older engines | checks 5 and 9 there; the documented differences are 7.7.0's |
-| A bare-name completer answers `name.exe`, a full path, and other casing on 7.4 to 7.6 | check 4 on the Windows legs |
-| `Stopwatch` resolution on Linux | `IsHighResolution` on an Ubuntu leg |
-| Real generators on Linux | not in CI; the owner's WSL, where tools are installed |
 | A measured completer calling `Read-Host` in an interactive host, and Ctrl+C | a manual run |
 | Constrained language mode | a manual run in a constrained session |
+| Real generators on Linux | the owner's WSL, where tools are installed |
+| 7.4 to 7.6 on a local machine; 7.7.0 itself, which CI ran only as 7.7.0-rc.1 (the owner ran 7.7.0 on Windows) | a locally installed pwsh of each version |
 | `npm completion`, `pnpm completion pwsh` | not run; both resolve to `.cmd` shims on Windows, which the first cut refuses |
+| `Stopwatch` resolution on Linux | not checked; check 11 holds on the Ubuntu legs, which does not show the resolution |
 
 ## 9. Release
 
@@ -454,14 +473,14 @@ Run rules as in milestone 1 (`milestone-1-spec.md` section 13): each check in it
 ### Roadmap exit criteria, expanded
 
 1. **Measure a command.** For a fixture command `catool` with a native completer and parameter completers for `-Name` and `-Mode`, `Measure-Completer -CommandName catool` returns three records, in the order native, `Mode`, `Name`, each with `State`, `ElapsedMilliseconds`, `ResultCount`, and `Error`; piped to `Sort-Object ElapsedMilliseconds -Descending` it sorts. On the owner's machine after the profile's set import, `Measure-Completer -CommandName git` returns one record per `git` target and none for `git.exe`.
-2. **Register a generator.** `Register-Completer -CommandName clapdemo -FromGenerator "& '$pwsh' -NoProfile -File '$fixture'" -PassThru -Verbose` returns one record: Active, Managed, `Trusted` `$true`, empty `ScriptPath`, `Generator` equal to the string; the verbose stream holds the lines of sections 3.2 and 3.9 in order. `Unregister-Completer -CommandName clapdemo -Native` removes it. On the owner's machine the roadmap's `rustup` line does the same.
+2. **Register a generator.** `Register-Completer -CommandName clapdemo -FromGenerator "& '$pwsh' -NoProfile -File '$fixture'" -PassThru -Verbose` returns one record: Active, Managed, `Trusted` `$true`, empty `ScriptPath`, `Generator` equal to the string; the verbose stream holds the lines of sections 3.2 and 3.9 in order, with PowerShell's own `ShouldProcess` verbose line between `Resolved` and `Ran`. `Unregister-Completer -CommandName clapdemo -Native` removes it. On the owner's machine the roadmap's `rustup` line does the same.
 
 ### Measure-Completer
 
 3. **Binding and output.** `Get-Command Measure-Completer -Syntax` shows section 2's four sets, `Command` the default. `-CommandName catool` binds `Command`, with `-Native` `Native`, with `-ParameterName Name` `CommandParameter`; `Measure-Completer catool -Native` is a binding error. `Get-Completer -CommandName catool -Native | Measure-Completer` binds `InputObject` and returns one record. A Stale record and its Conflicted twin piped together give one record; `-CommandName catool, catool` gives three. In `Measure-Completer -CommandName catool | ForEach-Object { ... }`, the script block sees the first record before the second target's completer has been called (a counter).
-4. **Derivation equals the engine.** With fixture completers that store what they receive, for every line and cursor of appendix A, run 2, where the engine calls the completer, `Measure-Completer -InputText <line> -CursorPosition <n>` passes the same word, command extent text, and cursor as `TabExpansion2 -InputScript <line> -CursorColumn <n>`; where the engine does not, `Measure-Completer` refuses with the section 2.2 text that names the case, except the two lines measured anyway. On Windows legs this includes `name.exe`, a full path, and other casing. Without `-InputText` the native fixture gets `''`, `'catool'`, and 7, and the parameter fixture the word `''` and `$parameterName` `Name`.
+4. **Derivation equals the engine.** With fixture completers that store what they receive, for every line and cursor of appendix A, runs 2 and 7, where the engine calls the completer, `Measure-Completer -InputText <line> -CursorPosition <n>` passes the same word, command extent text, and cursor as `TabExpansion2 -InputScript <line> -CursorColumn <n>`; where the engine does not, `Measure-Completer` refuses with the section 2.2 text that names the case, except the lines section 2.2 lists as measured anyway, and except `probetool "a$x"`, which the engine completes and section 2.2 refuses. Every row runs on every leg, `probetool.exe`, `PROBETOOL`, and `probetool.cmd` included; the one Windows-only row, `C:\x\probetool.exe a`, is skipped on Linux and macOS with the reason `a drive-letter path names a program only on Windows`. The three dash forms of run 7 for a parameter target give: `-Name --` and `-Name:--` the word `--`; `-Name "-"`, `-Name '-'`, ``-Name `-``, `-Name:-`, and `Invoke-TestTool "-"` the lone-dash text; `-- -Name`, `-- a`, and `-Name -- b` the after-`--` text. Without `-InputText` the native fixture gets `''`, `'catool'`, and 7, and the parameter fixture the word `''` and `$parameterName` `Name`.
 5. **Fake bound parameters.** `Invoke-CaTool -Other 5 -Flag -Name a` gives `Other = 5` (`Int32`), `Flag = $true`, `Name = 'a'`; `-Flag:$false` gives `Flag = $false`; `-Other $true`, `-Other $null`, and `-Other 1,2` give `$true`, `$null`, and the array; `-Other $x` and `-Other (1+1)` give `Name` only; the alias `icat -Name a` gives `$commandName` `Invoke-CaTool`.
-6. **Refused lines.** `-CursorPosition` without `-InputText`, a cursor past the end, no command at the cursor, the cursor on the command name, `catool (sub)`, and `catool "a$x"` each fail with their text, measuring nothing. `-InputText 'other a'` gives one runs-not error per target, another matching target is still measured, and a Pending target stays Pending. An alias of `catool` does not run the native target; `Invoke-CaTool -Name` refuses the `-Name` target with the parameter-name text.
+6. **Refused lines.** `-CursorPosition` without `-InputText`, a cursor past the end, no command at the cursor, the cursor on the command name, `catool (sub)`, and `catool "a$x"` each fail with their text, measuring nothing. `-InputText 'other a'` gives one runs-not error per target, another matching target is still measured, and a Pending target stays Pending. An alias of `catool` does not run the native target, and a module-qualified `Invoke-CaTool` does not run the parameter target; `Invoke-CaTool -Name` and `Invoke-CaTool -` refuse the `-Name` target with the parameter-name text, `Invoke-CaTool -Name "-"` with the lone-dash text, and `Invoke-CaTool -- -Name` with the after-`--` text, each as a per-target error.
 7. **Missing and refused targets.** `-CommandName nope -Native` gives one `CompleterMeasureFailed` error, `InvalidOperation`, target object `nope`, `$?` false, and with `-ErrorAction Stop` stops the call. `-CommandName nope` gives the for-the-command text. One missing and one registered target give one error and one record. A bare-key input object gives the resolver's text, target object the input. On 7.6 and later, a `-NativeFallback` record gives the fallback refusal. `-Verbose` writes a `Measured` line per target.
 8. **States.**
    - Active: called once (a counter), `LoadMilliseconds` `$null`. After `Reset-Completer` and a reload replace the live entry, a record piped from before calls the live entry, not the block on the record.
@@ -474,11 +493,17 @@ Run rules as in milestone 1 (`milestone-1-spec.md` section 13): each check in it
    - Discovered: called.
 9. **Completer output and errors.**
    - With `$ErrorActionPreference = 'Stop'` set in the calling script and, separately, globally, a completer `Write-Error 'x'; 'after'` gives `ResultCount` 1, `ErrorCount` 1, and empty `Error`, and the call does not stop; with `-Verbose`, the wrote-an-error line.
-   - `throw 'boom'` gives `Error` `boom` and `ResultCount` 0, with no error record in the caller's stream.
+   - `throw 'boom'` gives `Error` `boom` and `ResultCount` 0, with no error record in the caller's stream; `'first'; Write-Error 'stopped' -ErrorAction Stop` gives `Error` `stopped`, without the Stop wrapper; a `break` that leaves the completer gives `ResultCount` 0 and an empty `Error`.
+   - For the `Write-Error` and `throw` completers, `$Error` grows by the completer's errors while `-ErrorVariable` and the caller's error stream stay empty.
    - `Write-Host`, `Write-Warning`, and `Write-Information` from the completer reach the host, warning, and information streams.
-10. **Counting.** `'aa', [CompletionResult]::new('cc'), 5, $null` gives 3 and `,@('n1', 'n2')` gives 1, each equal to the matches `TabExpansion2` returns from the same completer.
+10. **Counting.** Each list gives this `ResultCount` and `DiscardedCount` on every engine, with `ErrorCount` 0, an empty `Error`, and no warning:
+    - `'aa', [CompletionResult]::new('cc'), 5, $null`: 3 and 1; the same with `''` in place of `$null`: 3 and 1; with both: 3 and 2; `,@('n1', 'n2')`: 1 and 0; nothing written: 0 and 0; `throw`: 0 and 0;
+    - a single `''`, a single `$null`, a single `[pscustomobject]''`, and a single `''` given a non-empty ETS `ToString`: 0 and 1;
+    - `'zz'` and an object whose `ToString()` throws: 1 and 1.
+    - On PowerShell 7.7 and later, run where the file-name fallback finds nothing, `ResultCount` equals the number of matches `TabExpansion2` returns from the same completer for each list but the last, for which `TabExpansion2` throws. In a directory with one file, the lists of only discarded items other than a single `$null` or single `''`-based item (`$null, ''`; `,@()`) give that file as `TabExpansion2`'s match, and the single ones give none.
+    - On PowerShell 7.4 to 7.6, `TabExpansion2` throws for every list with `$null` (innermost exception `NullReferenceException`), for every list with an empty item and no `$null` (`ArgumentNullException`), and for the `ToString()` list; it gives one match of the ETS text for the single `''` with a non-empty `ToString`; and it equals `ResultCount` for the lists with none of these.
 11. **Timing.** A completer sleeping 50 ms gives `ElapsedMilliseconds`, a `double`, of 50 or more.
-12. **Record and view.** `[CompleterActions.CompleterMeasurement]` has section 2.5's properties in order with those types; the `OutputType` is that type; table output has the header `Command Parameter State Load (ms) Elapsed (ms) Results Error`, shows a time of 12.3456 as `12.35`, and leaves `Load (ms)` blank when `$null`.
+12. **Record and view.** `[CompleterActions.CompleterMeasurement]` has section 2.5's properties in order with those types; the `OutputType` is that type; table output has the header `Command Parameter State Load (ms) Elapsed (ms) Results Discarded Error`, shows a time of 12.3456 as `(12.3456).ToString('0.00')` gives it in the current culture, and leaves `Load (ms)` and `Discarded` blank when `$null`; the check passes under any culture.
 13. **Neutral.** Around measuring an Active and a Pending target, `Get-PSReadLineKeyHandler -Bound -Unbound` is identical, and the Active target's runtime entry is the same object before and after.
 
 ### Register-Completer -FromGenerator
@@ -491,13 +516,13 @@ Run rules as in milestone 1 (`milestone-1-spec.md` section 13): each check in it
     - Blank standard output fails with the no-script text; 1048577 bytes fail with the cap text, and exactly 1048576 bytes of a valid script register; UTF-16 LE with a byte-order mark registers; a valid script plus a standard error line registers with one warning.
     - A generator that sleeps 10 seconds fails with the deadline text in about 5; one that leaves a child holding standard output fails with the held-output text.
     - No failing case registers anything.
-17. **Checks before running.** A printed bash script fails with the parse-error text. Scripts that write a second marker and then define `function TabExpansion`, `filter TabExpansion2`, `function script:TabExpansion2`, or `function global:x` fail with their texts and no second marker exists. `Write-Output 'hello'` fails with the calls-neither text and prints nothing; a script calling `iex` and one calling `Register-ArgumentCompleter` pass this check.
+17. **Checks before running.** A printed bash script fails with the parse-error text. Scripts that write a second marker and then define `function TabExpansion`, `filter TabExpansion2`, `function script:TabExpansion2`, or `function global:x` fail with their texts and no second marker exists. `Write-Output 'hello'` fails with the calls-neither text and prints nothing; a script calling `iex` and one calling `Register-ArgumentCompleter` pass this check. Scripts that register, write a second marker, and contain `break outer` or `continue outer` with no loop labeled `outer`, at the top level or inside the completer, or `break $label`, fail with item 5's text, register nothing, and write no second marker; called inside the caller's `:outer foreach ($i in 1..3)`, all three passes run to their end. A script whose `:outer foreach` loop holds `break outer` registers. Scripts that register and then reach an unlabeled `break`, an unlabeled `continue`, or `exit 7` at the top level register what they recorded, and statements after it do not run.
 18. **Capture shapes and the module afterwards.**
     - The clap, cobra, `just`, and typer fixtures each register one native target, and `Test-CompleterRegistration -Native -TargetOnly` returns the completions each script defines, through its helpers for cobra.
     - A script calling each of the six neutralised commands twice writes six warnings, one per command; `Get-PSReadLineKeyHandler -Bound -Unbound` and `Get-PSReadLineOption` are unchanged; `Set-Alias -Name zzca -Value Get-Date -Scope Global` leaves no `zzca`; an alias set without a scope works inside its completer.
     - A captured completer that writes a non-terminating error and then a match returns the match through `Test-CompleterRegistration -TargetOnly`; a captured completer that calls `Register-ArgumentCompleter` at tab time registers through the real cmdlet.
     - After every fixture, no global function or alias is added and the functions of the CompleterActions module are the same.
-19. **Capture failures.** A printed script that throws, one that writes a non-terminating error, and one that registers nothing fail with their texts, and the module registers nothing for their names. The `just` fixture made to fail in its second stage leaves its environment variable as it was before the call.
+19. **Capture failures.** A printed script that throws, one that writes a non-terminating error, and one that registers nothing fail with their texts, and the module registers nothing for their names; a statement-terminating error (a binding error) shows its own message without the Stop wrapper. A script that sets `$ErrorActionPreference = 'Continue'`, and one that sets it to `'Stop'`, at the top level fail with the read-only text of section 3.4. The `just` fixture made to fail in its second stage, and one that sets an environment variable and registers nothing, leave the variable as it was before the call.
 20. **Targets.** A fixture registering `cademo` and `cademo2` natively, `cademo -Mode`, `-ParameterName Shared` alone, and a native fallback: `-CommandName cademo` registers `cademo` only, with four not-named verbose lines; `-CommandName cademo2, cademo -PassThru` returns `cademo2` then `cademo`; `-CommandName cademo, cademo` registers one; `-CommandName CADEMO` stores `CADEMO`; `-CommandName cademo3` fails listing `'cademo'`, `'cademo2'`, `'cademo' / 'Mode' (parameter)`, `'Shared' (every command)`, and `(native fallback)`.
 21. **All or none, again, -Force.**
     - With an unmanaged entry for `cademo2`, `-CommandName cademo, cademo2` fails with the runtime-registration text and `cademo` is not registered.
@@ -508,7 +533,7 @@ Run rules as in milestone 1 (`milestone-1-spec.md` section 13): each check in it
 22. **Trusted recorder.** `Import-CompleterScript -Trusted` on the cobra fixture's script saved to a file returns one native record that completes as the pasted script does; without `-Trusted` it fails with the grammar's missing-kind finding, as in 3.1.0. `-ParameterName p` without `-CommandName`, and `-NativeFallback`, fail with section 5's texts. Each trusted fixture under `tests/Fixtures/ImportCompleterScript`, the `-ParameterName` array fixture included, gives the records the 3.1.0 build gives.
 23. **-WhatIf and -Confirm.** In a child process `-CommandName clapdemo, clapdemo2 -WhatIf` prints one line, `What if: Performing the operation "Register completers from the output of '<path> <arguments>'" on target "clapdemo, clapdemo2".`, writes no marker, and registers nothing; a refused string and an unknown program fail under `-WhatIf` with their texts. Declining `-Confirm` writes no marker.
 24. **The record.** Check 2's record has every property of section 3.6, `ImportModule` neither `$null` nor CompleterActions. After `Register-ArgumentCompleter` replaces its entry outside the module, `Get-Completer` returns it Stale with `Generator` kept.
-25. **The other commands.** On a generator record: `Get-Completer -State Active` returns it; `Test-CompleterRegistration -TargetOnly` and `Measure-Completer` work; `Reset-Completer` writes one `CompleterResetFailed` with section 4's text, naming both targets of a two-target generator, and its suggested line for an `&`-form generator runs as printed; `Export-CompleterSet` without input warns and leaves it out, and given it fails with section 4's text; `-Native -ScriptBlock { } -Force` replaces it with an empty `Generator`; piped to `Register-Completer -Force` it gives `Generator` empty and `Trusted` `$false`; `Unregister-Completer` removes it.
+25. **The other commands.** On a generator record: `Get-Completer -State Active` returns it; `Test-CompleterRegistration -TargetOnly` and `Measure-Completer` work; `Reset-Completer` writes one `CompleterResetFailed` with section 4's text, naming both targets of a two-target generator, and its suggested line for an `&`-form generator runs as printed; `Export-CompleterSet` without input warns and leaves it out, and given it fails with section 4's text; `-Native -ScriptBlock { } -Force` replaces it with an empty `Generator`; piped to `Register-Completer -Force` it gives `Generator` empty and `Trusted` `$false`, and piped without `-Force` over itself it is kept as it is; `Unregister-Completer` removes it. For a generator record whose runtime entry was removed outside the module (Stale, no runtime entry), `Reset-Completer` gives the generator text, not the stale text; for one whose entry was replaced outside the module, it gives the existing `-AllowUnmanaged` text.
 
 ### Documentation, surface, and gates
 
@@ -522,7 +547,7 @@ Run rules as in milestone 1 (`milestone-1-spec.md` section 13): each check in it
 
 ### Rules not checked, and why
 
-- **A generator that cannot be started** (section 3.2): no file passes the resolver and then fails `Process.Start` reliably on every platform. The text is shown by the help probe's own tests, whose path is the same.
+- **A generator that cannot be started** (section 3.2), on Windows: no file passes the resolver there and then fails `Process.Start` reliably. On Linux and macOS a file on `PATH` without the execute bit does, and check 16's test uses it there.
 - **A blocking completer and Ctrl+C** (section 2.3): needs an interactive host.
 - **Compilation cost in the first call** (section 2.3): a timing that varies by machine; check 11 shows the timer.
 - **The known limits of section 3.10:** they are statements of what is not protected; a check would assert that a hole exists.
@@ -530,7 +555,7 @@ Run rules as in milestone 1 (`milestone-1-spec.md` section 13): each check in it
 
 ## 13. Questions for the owner, answered 2026-12-06
 
-The owner answered every question as recommended on 2026-12-06. The body is written to those answers; the alternatives are kept as the record of what was not chosen.
+The owner answered every question as recommended on 2026-12-06. The body is written to those answers; the alternatives are kept as the record of what was not chosen. Later rulings are recorded in section 14 and written into the body.
 
 1. **The `Generator` property.** The roadmap says the generator command is recorded on the record, so a property is needed; what is open is its name and position.
    - Recommendation: a string `Generator` appended last on `CompleterRegistration`. The pinned property list changes (section 9); the default view is unchanged, so it shows with `Select-Object *` or `Format-List`; the roadmap's milestone 3 sentence on property order changes (section 10, edit 7).
@@ -601,6 +626,38 @@ The owner answered every question as recommended on 2026-12-06. The body is writ
 23. **The roadmap edits of section 10.**
     - Recommendation: in the commit that accepts this spec, as for milestone 1.
     - Alternatives: at the preview release, or by the owner's hand.
+
+## 14. Changes after acceptance
+
+Each entry says what changed, where the body now carries it, and why. The body is the rule; this section is the record.
+
+### 14.1 ResultCount and DiscardedCount (the owner's ruling, 2026-12-06)
+
+Why: found by the first CI run and the whole-branch review. Section 2.3 said `ResultCount` is "the number of matches the engine makes" of the completer's output. That is not true of every engine:
+
+- PowerShell 7.7 discards an output item that is `$null`, and an item that is not a `CompletionResult` and whose text is empty; the rest become matches.
+- PowerShell 7.4 to 7.6 do not discard them. A `$null` item raises a `NullReferenceException` and an empty item an `ArgumentNullException` inside `CommandCompletion.CompleteInput`, outside its `try`, so the whole completion fails and the prompt offers nothing from that completer (engine source, `CompletionCompleters.InvokeScriptArgumentCompleter`, tags v7.4.22, v7.5.13, v7.6.10 against v7.7.0).
+
+The owner ruled that `Measure-Completer` reports this instead of hiding it. What changed: `ResultCount` became the number of items PowerShell 7.7 turns into matches, the same on every engine; `DiscardedCount` (`int?`, after `ResultCount`, `$null` exactly when it is) and the view's `Discarded` column were added; the help names 7.7 wherever it states a count; and nothing else changed (no warning, no new parameter or error, `ErrorCount` and `Error` as before). Where it now stands: section 2.3 ("Results"), section 2.5 (table and view), checks 10 and 12.
+
+### 14.2 The owner's rulings of 2026-12-07, and the body brought up to the implemented code
+
+Rulings, numbered as the owner numbered them:
+
+- **1.** An output item whose `ToString()` throws counts in `DiscardedCount`. PowerShell 7.7 and 7.4 to 7.6 call it without a guard and fail the completion, so it is never a match. Section 2.3; check 10.
+- **2.** Generated text with a `break` or `continue` whose label no enclosing loop in the text defines is refused before it runs (item 5 of section 3.3; check 17). Before, such a statement left `Register-Completer` with no error and no output and ended or skipped the caller's loop. An unlabeled one, or `exit`, at the top level ends the text (section 3.3). It stays possible through `Invoke-Expression` (section 3.10).
+- **3.** `$ErrorActionPreference` is `Stop` and read-only while the text runs. Section 3.4; check 19.
+- **4.** Fold everything into the body, in place; this section becomes a change record.
+- **5.** `Measure-Completer` leaves the completer's errors in `$Error`. Section 2.3; check 9.
+- **9.** The view formats times with the current culture, and its check passes under any culture. Section 2.5; check 12.
+- **10.** Check 4's rows run on Linux except the one Windows path. Check 4.
+- **13, 14.** On 7.7, when every item is discarded, the prompt falls back as for a completer that writes nothing, except for a single `$null` or a single item whose base object is `''`; that single item is discarded on every engine as 7.7 discards it, although 7.4 to 7.6 make a match of its text when the text is not empty. Section 2.3; check 10.
+- **15.** The three dash forms for a parameter target follow the engine: `-Name --` is measured, a quoted, escaped, or attached lone dash and an element after `--` are refused. Section 2.2; checks 4 and 6; appendix A, run 7.
+- **6, 7, 8, 11, 12, 16** are plan and release matters with no spec rule. The counting cost of ruling 6 (about 21 microseconds per item that is not a `CompletionResult`) falls outside `ElapsedMilliseconds` and contradicts no statement of section 7.
+
+Rulings 1, 2, 9, 10, and 15 describe behaviour or tests that the branch at `8b927db` does not have yet.
+
+Corrections from the implemented code. Where the code follows the engine or a review fix that the final reviews accepted, the body now states the code's behaviour (ruling 4): section 2.2 (rule 2's nested command, rule 3's open comma and parameter part, rule 4's word as the engine's value, the here-string, subexpression, and hashtable refusals, the empty `-InputText`, the past-the-end text's prefix, the bare lone `-`, the module-qualified name, and the full list of lines measured anyway); section 2.3 (the error a `Stop` preference stopped on, a `break` that leaves the completer); section 2.4 (the did-not-activate state words); section 2.6 (the target object and `-ErrorVariable`); section 3 (an empty `-FromGenerator` binds); sections 3.1 to 3.5 and 3.7 to 3.10 (the reason texts, the excerpt's trim and surrogate cut, the check order and names, the warning order, the alias scopes, the clean-up, the last block, the restore's scope, the verbose formats, two known limits); section 4 (`Trusted` of a piped generator record, `Reset-Completer` on a Stale generator record); section 8 (what CI proved, and the runners' `pwsh` path, which holds no space); and checks 2, 4, 6, 7, 9, 16, 17, 19, and 25 and the list of rules not checked.
 
 ## Appendix A. Probes behind this spec
 
@@ -680,3 +737,39 @@ Key handlers were unchanged and no global function or alias was added in every r
 - A capture that removed its `Stop` preference, recorder, and shadows after the text ran: `{ Write-Error 'nonterminating'; 'm1' }` returned `m1`. Left in place, file names.
 - A failed lazy load plus an outside `Register-ArgumentCompleter`: `Get-Completer` gave `Managed Failed` and `Discovered Conflicted`; the prompt ran the foreign entry. `-NativeFallback` appeared as a Discovered native record keyed `___ps::<native_fallback_key>@@___`.
 - The review's capture probe: `Microsoft.PowerShell.Core\Register-ArgumentCompleter` wrote the live table; `$global:` and `Set-Variable -Scope Global` reached the global scope; `Set-Alias -Scope 1` made a global alias; `function global:` inside text passed to `Invoke-Expression` was defined; `& (Get-Command ... -CommandType Cmdlet)` reached the real cmdlet.
+
+**Run 7, the engine on 7.7.0, 2026-12-07,** in a new directory, with a native completer for `probetool` and a `-Name` completer for `Invoke-TestTool` (parameters `Name`, `Other`, `Flag`), cursor at the end unless given. Rows without a command column passed the line itself.
+
+| Line | Cursor | Engine |
+| --- | --- | --- |
+| ``probetool a` b`` | 14 | word `a b` |
+| `probetool 'it''s'` | 17 | word `'it's'` |
+| `probetool a"b c"d` | 17 | word `ab cd` |
+| `probetool { probetool x }` | 24 | word empty, command `probetool x` |
+| `probetool a,` | 12 | word empty |
+| `Invoke-TestTool -Name:ab` | 19 | word empty |
+| `Invoke-TestTool -Name:` | 22 | word empty |
+| `probetool $(a)`, `probetool @{a=1}` | end | not called |
+| `probetool [int]::MaxValue` | end | not called; the member is completed |
+| `probetool --` | end | word `--` |
+| `probetool -- -x` | end | not called |
+| `Invoke-TestTool -Name --`, `Invoke-TestTool -Name:--` | end | word `--` |
+| `Invoke-TestTool -Name "--"`, `-Name ---`, `-Name "-x"` | end | called with the word as typed |
+| `Invoke-TestTool -Name "-"`, `-Name '-'`, ``-Name `-``, `-Name:-`, `-Name:"-"`, `Invoke-TestTool "-"` | end | not called |
+| `Invoke-TestTool -- -Name`, `Invoke-TestTool -- a`, `Invoke-TestTool -Name -- b` | end | not called |
+| `Invoke-TestTool -Name -- ` | end | word empty |
+| `Invoke-TestTool -- `, `Invoke-TestTool --`, `Invoke-TestTool -Other --` | end | not called for `-Name` |
+| `Invoke-TestTool -`, `Invoke-TestTool -Name a -` | end | not called; parameter names completed |
+| `Invoke-TestTool a` | end | word `a` (positional `Name`) |
+
+Output items, through `TabExpansion2` and through the branch build's `Measure-Completer` at `8b927db`:
+
+| Completer writes | Engine, empty directory | Engine, directory with one file | Branch counts (results, discarded) |
+| --- | --- | --- | --- |
+| a single `$null`, a single `''`, a single `[pscustomobject]''` | no match | no match | 0, 1 |
+| `$null, ''`; a single empty array; `$null, $null` | no match | the file | 0, 2; 0, 1; not run |
+| nothing | no match | the file | 0, 0 |
+| `'aa', ''` | `aa` | `aa` | 1, 1 |
+| `'zz'` and an object whose `ToString()` throws | throws (`MethodInvocationException`, innermost message `tostring boom`) | not run | 2, 0, before ruling 1; 1, 1 after it |
+
+That throwing item also added two entries to `$Error` through `Measure-Completer`. Under the de-DE culture the view showed 12.3456 as `12,35`. The module-qualified row of section 2.2 and the here-string row are the reviews' probes, not re-run here.
